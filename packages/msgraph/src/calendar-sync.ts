@@ -183,7 +183,11 @@ async function main(): Promise<void> {
     for (const s of p.create) console.log(`  + ${s.start.slice(0, 16)} ${s.isAllDay ? "(all day) " : ""}${s.subject}`);
     return;
   }
-  if (!p.create.length && !p.remove.length) return;
+  // One line per run, also when nothing changed, so a gap in the log shows a run that never happened.
+  if (!p.create.length && !p.remove.length) {
+    log(`=${p.unchanged} (${remote.length} in Graph)`);
+    return;
+  }
   await osascript(applyScript(p));
   log(`+${p.create.length} -${p.remove.length} =${p.unchanged} (${remote.length} in Graph)`);
 }
