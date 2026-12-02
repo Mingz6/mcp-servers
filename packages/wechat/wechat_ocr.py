@@ -127,7 +127,8 @@ def read_window(keep_image: bool = False, chat_only: bool = False, frame: Path |
         raise OcrError("No WeChat window found. Open WeChat (not just the menu bar icon).") from e
     with tempfile.TemporaryDirectory() as tmp:
         png = Path(tmp) / "wechat.png"
-        _run(["screencapture", "-x", "-o", "-l", str(win["id"]), str(png)])
+        # Full path: a launchd job's PATH may leave out /usr/sbin.
+        _run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(win["id"]), str(png)])
         if not png.exists() or png.stat().st_size == 0:
             raise OcrError("screencapture produced no image. Check Screen Recording permission.")
         ocr = _ocr_main(helper, png, win["w"])
@@ -799,7 +800,7 @@ def pick_targets(rows: list[dict], names: list[str], top: int) -> list[dict]:
 
 
 def _screen_locked() -> bool:
-    out = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True, timeout=20).stdout
+    out = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1"], capture_output=True, text=True, timeout=20).stdout
     return bool(re.search(r'"IOConsoleLocked"\s*=\s*Yes', out))
 
 

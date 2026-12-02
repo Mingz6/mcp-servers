@@ -135,7 +135,7 @@ class OpenChatTests(unittest.TestCase):
             calls.append(cmd)
             if cmd[1] == "window":
                 return json.dumps({"id": 7, "x": 0, "y": 38, "w": 900, "h": 600, "onscreen": True})
-            if cmd[0] == "screencapture":  # just the PNG header: width 1800, height 1200
+            if cmd[0] == "/usr/sbin/screencapture":  # just the PNG header: width 1800, height 1200
                 Path(cmd[-1]).write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (1800).to_bytes(4, "big") + (1200).to_bytes(4, "big"))
                 return ""
             if "--crop" not in cmd:
@@ -201,6 +201,31 @@ A, B, C, D, E = (msg(t) for t in (
     "running late traffic on the bridge",
 ))
 LETTER = {m["text"]: k for k, m in zip("abcde", (A, B, C, D, E))}
+
+
+class SystemToolPathTests(unittest.TestCase):
+    """A launchd job's PATH can leave out /usr/sbin (the comms scanner's plist has pyenv, Homebrew, /usr/local/bin,
+    /usr/bin and /bin), so the tools that live there are called by full path."""
+
+    def test_screencapture_is_called_by_full_path(self):
+        seen = []
+
+        def run(cmd, timeout=120):
+            seen.append(cmd[0])
+            if cmd[1:] == ["window"]:
+                return json.dumps({"id": 7, "x": 0, "y": 38, "w": 900, "h": 600, "onscreen": True})
+            raise w.OcrError("stop after the capture call")
+
+        with mock.patch.object(w, "_helper", return_value="wxvision"), mock.patch.object(w, "_run", side_effect=run):
+            with self.assertRaises(w.OcrError):
+                w.read_window()
+        self.assertEqual(seen[1], "/usr/sbin/screencapture")
+
+    def test_lock_check_calls_ioreg_by_full_path(self):
+        done = mock.Mock(stdout='"IOConsoleLocked" = No')
+        with mock.patch.object(w.subprocess, "run", return_value=done) as run:
+            self.assertFalse(w._screen_locked())
+        self.assertEqual(run.call_args.args[0][0], "/usr/sbin/ioreg")
 
 
 class MergeTests(unittest.TestCase):
