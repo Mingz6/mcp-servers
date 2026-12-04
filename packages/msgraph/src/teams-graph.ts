@@ -192,8 +192,8 @@ export function pickRecent(newestFirst: any[], top: number, since?: Date): { pic
 }
 
 /**
- * Graph can't $filter chat messages by createdDateTime, so pages come newest first and paging stops once a
- * page reaches `since`. With `since`, one message past `top` is fetched to tell whether more fall in range.
+ * Graph's $filter on a chat's createdDateTime takes only `lt`, not `gt`, so pages come newest first and paging
+ * stops once a page reaches `since`. With `since`, one message past `top` is fetched to tell whether more fall in range.
  */
 export async function readChat(
   chatId: string,
