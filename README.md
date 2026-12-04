@@ -3,7 +3,7 @@
 [![CI](https://github.com/Mingz6/mcp-servers/actions/workflows/ci.yml/badge.svg)](https://github.com/Mingz6/mcp-servers/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-MCP (Model Context Protocol) servers that give AI coding agents, GitHub Copilot in VS Code and Claude Code, the same inboxes and tools I use every day: Teams, Outlook, iMessage, WhatsApp, WeChat, Telegram, Discord, LinkedIn, Xiaohongshu, IMAP mail, a Markdown knowledge wiki and a job runner.
+MCP (Model Context Protocol) servers I maintain so an AI assistant (GitHub Copilot in VS Code, or any other MCP client) can use the same inboxes and tools I use every day: Teams, Outlook, iMessage, WhatsApp, WeChat, Telegram, Discord, LinkedIn, Xiaohongshu, IMAP mail, a Markdown knowledge wiki and a job runner.
 
 ![npm run demo: brain-mcp answers a search and a backlinks query over stdio](docs/demo.gif)
 
@@ -13,7 +13,7 @@ Write-up: [mingz.dev/projects/mcp-servers](https://mingz.dev/projects/mcp-server
 
 ## Why it exists
 
-I run most of my day through agent chats: a morning scan of every channel, replies drafted in my voice, PR review asks, a task board. An agent is only as useful as what it can read. For the channels I actually use, servers either didn't exist (WeChat, iMessage with an SMS fallback, Xiaohongshu) or wanted broad tokens and sent messages on their own. These are small, run locally over stdio, and keep a person in front of anything that goes out.
+I use an AI assistant for the routine parts of my day: a morning scan of every channel, first drafts of replies that I review before they go out, PR review asks, a task board. An assistant is only as useful as what it can read. For the channels I actually use, servers either didn't exist (WeChat, iMessage with an SMS fallback, Xiaohongshu) or wanted broad tokens and sent messages on their own. These are small, run locally over stdio, and keep a person in front of anything that goes out.
 
 ## Quick start
 
@@ -37,12 +37,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 Then register the servers you want with your client. Each one starts through its `run.sh`, which finds nvm's Node or the package's `.venv`:
 
-```bash
-claude mcp add brain -e BRAIN_MCP_ROOT=$HOME/notes -- $PWD/packages/brain-mcp/run.sh
-```
-
 ```jsonc
-// VS Code mcp.json
+// VS Code mcp.json; other MCP clients take the same command and env
 {
   "servers": {
     "brain": {
@@ -85,7 +81,7 @@ Third-party servers (context7, Azure DevOps) run through [`scripts/npx-nvm.sh`](
 flowchart LR
   subgraph clients["Agent clients"]
     copilot["VS Code Copilot"]
-    claude["Claude Code"]
+    other["Other MCP clients"]
   end
 
   subgraph servers["packages/, one process each"]

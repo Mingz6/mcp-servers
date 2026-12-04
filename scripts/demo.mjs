@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Starts brain-mcp against examples/sample-brain and calls two of its tools over stdio,
-// the way VS Code or Claude Code would. Needs `npm run build` first; no accounts or API keys.
+// the way VS Code or any other MCP client would. Needs `npm run build` first; no accounts or API keys.
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";

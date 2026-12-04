@@ -166,7 +166,7 @@ export async function checkSingleRepo(repo: Repo): Promise<RepoUpdate | null> {
 const FALLBACK_QUERIES = [
   "copilot instructions",
   "MCP server",
-  "claude agent skills",
+  "agent skills",
   "AI coding agent",
 ];
 

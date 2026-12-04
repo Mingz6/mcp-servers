@@ -610,8 +610,8 @@ function extractHostedContentIds(html: string): string[] {
 
 // Graph reports Content-Type from the chat message's original attachment tag,
 // which frequently disagrees with the actual bytes at hostedContents/$value
-// (observed: header says image/png, body is WEBP). Consumers like Anthropic's
-// API validate declared media type against real bytes and reject the whole
+// (observed: header says image/png, body is WEBP). Some LLM APIs
+// validate declared media type against real bytes and reject the whole
 // request on mismatch, so sniff the magic bytes instead of trusting the header.
 function sniffImageMimeType(data: Buffer): string | null {
   if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {

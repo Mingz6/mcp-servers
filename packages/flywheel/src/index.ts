@@ -185,7 +185,7 @@ server.tool(
   "Add a new GitHub repo to the flywheel watchlist for tracking.",
   {
     url: z.string().url().describe("GitHub repo URL"),
-    name: z.string().describe("Short name for the repo (e.g. 'anthropics-skills')"),
+    name: z.string().describe("Short name for the repo (e.g. 'awesome-copilot')"),
     category: z
       .string()
       .describe("Category: skills, harness, mcp, reference, library"),
@@ -303,7 +303,7 @@ server.tool(
       .array(z.string())
       .optional()
       .describe(
-        "Custom search queries to use for discovery. Defaults to: copilot instructions, MCP server, claude agent skills, AI coding agent"
+        "Custom search queries to use for discovery. Defaults to: copilot instructions, MCP server, agent skills, AI coding agent"
       ),
     growthThreshold: z
       .number()

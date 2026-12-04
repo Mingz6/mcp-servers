@@ -1,6 +1,6 @@
 # brain-mcp
 
-Local MCP server for `~/code/brain`. It gives Copilot, Claude Code, and other agents a deterministic API for the Markdown wiki layer that humans can browse in VS Code or Obsidian.
+Local MCP server for `~/code/brain`. It gives GitHub Copilot and other MCP clients a deterministic API for the Markdown wiki layer that humans can browse in VS Code or Obsidian.
 
 ## Tools
 
