@@ -170,31 +170,63 @@ export async function readChatMessages(
   chatId: string,
   top = 30
 ): Promise<ChatMessage[]> {
-  const pageSize = Math.min(top, 50);
+  return (await readChat(chatId, top)).messages;
+}
+
+/** "2026-12-01" is local midnight; anything else goes to Date as an ISO date-time. */
+export function parseSince(value: string): Date {
+  const trimmed = value.trim();
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T00:00:00` : trimmed);
+  if (Number.isNaN(date.getTime())) {
+    throw new Error(`since must be an ISO date (2026-12-01) or date-time (2026-12-01T09:00:00-07:00), got "${value}"`);
+  }
+  return date;
+}
+
+const sentBefore = (msg: any, since: Date): boolean => new Date(msg.createdDateTime) < since;
+
+/** From Graph's newest-first list: the newest `top` sent at or after `since`, and whether more fell in range. */
+export function pickRecent(newestFirst: any[], top: number, since?: Date): { picked: any[]; more: boolean } {
+  const inRange = since ? newestFirst.filter((msg) => !sentBefore(msg, since)) : newestFirst;
+  return { picked: inRange.slice(0, top), more: inRange.length > top };
+}
+
+/**
+ * Graph can't $filter chat messages by createdDateTime, so pages come newest first and paging stops once a
+ * page reaches `since`. With `since`, one message past `top` is fetched to tell whether more fall in range.
+ */
+export async function readChat(
+  chatId: string,
+  top = 30,
+  since?: Date
+): Promise<{ messages: ChatMessage[]; more: boolean }> {
+  const wanted = since ? top + 1 : top;
   const data = await graphFetch(
     `/me/chats/${encodeURIComponent(chatId)}/messages`,
     {
-      $top: String(pageSize),
+      $top: String(Math.min(wanted, 50)),
       $orderby: "createdDateTime desc",
     }
   );
 
   const allMessages: any[] = [...(data.value || [])];
+  const reachedSince = () =>
+    since !== undefined && allMessages.length > 0 && sentBefore(allMessages[allMessages.length - 1], since);
 
   // Follow pagination if we need more messages
   let nextLink: string | undefined = data["@odata.nextLink"];
   const maxPages = 20;
   let page = 0;
 
-  while (nextLink && allMessages.length < top && page < maxPages) {
+  while (nextLink && allMessages.length < wanted && !reachedSince() && page < maxPages) {
     page++;
     const pageData = await graphFetchUrl(nextLink);
     allMessages.push(...(pageData.value || []));
     nextLink = pageData["@odata.nextLink"];
   }
 
-  return allMessages
-    .slice(0, top)
+  const { picked, more } = pickRecent(allMessages, top, since);
+  const messages = picked
     .filter((msg: any) => msg.body?.content || msg.eventDetail)
     .map((msg: any) => ({
       id: msg.id,
@@ -208,6 +240,7 @@ export async function readChatMessages(
       hostedContentIds: extractHostedContentIds(msg.body?.content || ""),
     }))
     .reverse();
+  return { messages, more: since !== undefined && more };
 }
 
 // Call, recording and transcript events have an empty body; the callId here is what
@@ -237,6 +270,53 @@ export async function findChatByParticipant(
       chat.members.some((m) => m.toLowerCase().includes(lower)) ||
       (chat.topic && chat.topic.toLowerCase().includes(lower))
   );
+}
+
+const MAX_LABEL_MEMBERS = 5;
+
+/**
+ * teams_find_chat output. By default one line of ID, type and name: the topic, or for an untitled chat its
+ * first members (you left out once your name is known). `details` gives the old output with every member
+ * and the last message preview.
+ */
+export function formatChatHits(chats: ChatSummary[], options: { details?: boolean; myName?: string } = {}): string {
+  if (options.details) {
+    return chats
+      .map((c, i) => {
+        const members = c.members.join(", ");
+        const topic = c.topic ? ` — "${c.topic}"` : "";
+        const preview = c.lastMessage ? `\n   Last: ${c.lastMessage}` : "";
+        return `${i + 1}. [${c.chatType}] ${members}${topic}${preview}\n   ID: ${c.id}`;
+      })
+      .join("\n\n");
+  }
+  const me = options.myName?.toLowerCase();
+  return chats
+    .map((c, i) => {
+      let label = c.topic ? `"${c.topic}"` : "";
+      if (!label) {
+        const others = c.members.filter((m) => m.toLowerCase() !== me);
+        const extra = others.length - MAX_LABEL_MEMBERS;
+        label = others.slice(0, MAX_LABEL_MEMBERS).join(", ") + (extra > 0 ? ` +${extra} more` : "") || "(no name)";
+      }
+      return `${i + 1}. [${c.chatType}] ${label}\n   ID: ${c.id}`;
+    })
+    .join("\n");
+}
+
+let myNamePromise: Promise<string | undefined> | undefined;
+
+/** The signed-in user's display name, fetched once per process; undefined if Graph won't say. */
+export function getMyDisplayName(): Promise<string | undefined> {
+  myNamePromise ??= getMyProfile().then(
+    (p) => p.displayName || undefined,
+    (err) => {
+      console.error(`[msgraph] /me lookup failed (${(err as Error).message}); 1:1 chats stay out of the name map.`);
+      myNamePromise = undefined;
+      return undefined;
+    }
+  );
+  return myNamePromise;
 }
 
 export async function getMyProfile(): Promise<{
