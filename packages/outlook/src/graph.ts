@@ -101,6 +101,16 @@ async function graphPostEmpty(path: string): Promise<void> {
   }
 }
 
+/**
+ * An Outlook item ID (message, attachment, folder) as one URL path segment, in the REST form Graph
+ * takes. The EWS form, the ItemID= in an Outlook web link, has "/" and "+" where the REST form has
+ * "-" and "_". Encoding alone isn't enough: Graph decodes %2F back to "/" before it splits the path,
+ * and a reply then 400s with "Resource not found for the segment".
+ */
+function idSegment(id: string): string {
+  return encodeURIComponent(id.replaceAll("/", "-").replaceAll("+", "_"));
+}
+
 // --- Types ---
 
 export interface MailMessage {
@@ -194,7 +204,7 @@ export async function searchMail(
 
 export async function readMessage(messageId: string): Promise<MailDetail> {
   const data = await graphFetch(
-    `/me/messages/${encodeURIComponent(messageId)}`,
+    `/me/messages/${idSegment(messageId)}`,
     {
       $select:
         "id,subject,from,toRecipients,ccRecipients,receivedDateTime,body,isRead,hasAttachments,importance,conversationId",
@@ -237,7 +247,7 @@ async function resolveFolderId(path: string): Promise<string> {
     });
     id = (found.value || [])[0]?.id;
     if (!id) throw new Error(`Mail folder "${path}" not found (no "${name}" at that level)`);
-    listUrl = `/me/mailFolders/${encodeURIComponent(id)}/childFolders`;
+    listUrl = `/me/mailFolders/${idSegment(id)}/childFolders`;
   }
   if (!id) throw new Error("Folder name is empty");
   return id;
@@ -261,7 +271,7 @@ export async function listFolderMessages(
   }
 
   const data = await graphFetch(
-    `/me/mailFolders/${encodeURIComponent(folderId)}/messages`,
+    `/me/mailFolders/${idSegment(folderId)}/messages`,
     params
   );
 
@@ -280,7 +290,7 @@ export async function listFolderMessages(
 
 async function attachAll(messageId: string, files: FileAttachment[]): Promise<void> {
   for (const file of files) {
-    await graphPost(`/me/messages/${encodeURIComponent(messageId)}/attachments`, {
+    await graphPost(`/me/messages/${idSegment(messageId)}/attachments`, {
       "@odata.type": "#microsoft.graph.fileAttachment",
       ...file,
     });
@@ -298,7 +308,7 @@ export async function sendMail(
   if (attachments.length) {
     const draft = await createDraft(to, subject, body, cc, bcc);
     await attachAll(draft.id, attachments);
-    await graphPostEmpty(`/me/messages/${encodeURIComponent(draft.id)}/send`);
+    await graphPostEmpty(`/me/messages/${idSegment(draft.id)}/send`);
     return;
   }
   const toRecipients = to.map((addr) => ({
@@ -370,7 +380,7 @@ export async function replyToMessage(
 ): Promise<{ id: string; webLink: string }> {
   const action = replyAll ? "createReplyAll" : "createReply";
   const reply = await graphPostJson<{ id: string; webLink: string; body: { contentType: string; content: string } }>(
-    `/me/messages/${encodeURIComponent(messageId)}/${action}`,
+    `/me/messages/${idSegment(messageId)}/${action}`,
     {}
   );
   const quoted = reply.body?.content ?? "";
@@ -378,12 +388,12 @@ export async function replyToMessage(
     reply.body?.contentType?.toLowerCase() === "html"
       ? insertAfterBodyTag(quoted, textToHtml(body))
       : `${body}\r\n\r\n${quoted}`;
-  await graphPatch(`/me/messages/${encodeURIComponent(reply.id)}`, {
+  await graphPatch(`/me/messages/${idSegment(reply.id)}`, {
     body: { contentType: reply.body?.contentType ?? "html", content },
   });
   await attachAll(reply.id, attachments);
   if (!draft) {
-    await graphPostEmpty(`/me/messages/${encodeURIComponent(reply.id)}/send`);
+    await graphPostEmpty(`/me/messages/${idSegment(reply.id)}/send`);
   }
   return { id: reply.id, webLink: reply.webLink };
 }
@@ -404,7 +414,7 @@ export async function deleteDrafts(messageIds: string[]): Promise<DraftDeleteRes
   const results: DraftDeleteResult[] = [];
   for (const id of messageIds) {
     try {
-      const msg = await graphFetch(`/me/messages/${encodeURIComponent(id)}`, {
+      const msg = await graphFetch(`/me/messages/${idSegment(id)}`, {
         $select: "id,subject,isDraft",
       });
       const subject = msg.subject || "(no subject)";
@@ -412,7 +422,7 @@ export async function deleteDrafts(messageIds: string[]): Promise<DraftDeleteRes
         results.push({ id, subject, ok: false, error: "not a draft; only unsent drafts can be deleted" });
         continue;
       }
-      await graphPostJson(`/me/messages/${encodeURIComponent(id)}/move`, {
+      await graphPostJson(`/me/messages/${idSegment(id)}/move`, {
         destinationId: "deleteditems",
       });
       results.push({ id, subject, ok: true });
@@ -470,7 +480,7 @@ export async function listAttachments(
   messageId: string
 ): Promise<AttachmentInfo[]> {
   const data = await graphFetch(
-    `/me/messages/${encodeURIComponent(messageId)}/attachments`,
+    `/me/messages/${idSegment(messageId)}/attachments`,
     { $select: "id,name,contentType,size,isInline" }
   );
 
@@ -488,7 +498,7 @@ export async function downloadAttachment(
   attachmentId: string
 ): Promise<AttachmentContent> {
   const data = await graphFetch(
-    `/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`
+    `/me/messages/${idSegment(messageId)}/attachments/${idSegment(attachmentId)}`
   );
 
   return {
@@ -504,7 +514,7 @@ export async function downloadAttachment(
 export async function markAsRead(messageIds: string[]): Promise<number> {
   let count = 0;
   for (const id of messageIds) {
-    await graphPatch(`/me/messages/${encodeURIComponent(id)}`, {
+    await graphPatch(`/me/messages/${idSegment(id)}`, {
       isRead: true,
     });
     count++;
