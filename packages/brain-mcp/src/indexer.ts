@@ -24,7 +24,15 @@ const IGNORED_DIRS = new Set([
   "_done",
   "archive",
   "archives",
+  "worktrees",
 ]);
+
+// Git worktrees are copies of a repo already indexed from its main clone, so each one only adds
+// duplicate hits and embedding calls (456 of 1892 files on 2026-12-04). They live in a "worktrees"
+// folder, a "<repo>.worktrees" folder or a "<repo>-wt-<topic>" folder.
+function isWorktreeDir(name: string): boolean {
+  return name.endsWith(".worktrees") || name.includes("-wt-");
+}
 
 const MAX_FILE_BYTES = 512 * 1024;
 
@@ -51,7 +59,7 @@ async function walkMarkdownFiles(
 
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".")) {
+        if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".") || isWorktreeDir(entry.name)) {
           continue;
         }
         await walk(path.join(dir, entry.name));
