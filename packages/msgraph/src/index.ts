@@ -7,17 +7,21 @@ import { z } from "zod";
 import {
   extractPrLinks,
   findChatByParticipant,
+  formatChatHits,
   getCalendarEvents,
   getMessageHostedContent,
   getAdhocCallTranscript,
   getMeetingAiInsights,
   getMeetingTranscript,
+  getMyDisplayName,
   getMyProfile,
   listChats,
   listRecentMeetings,
+  parseSince,
   reactToMessage,
-  readChatMessages,
+  readChat,
   sendMessage,
+  type ChatSummary,
 } from "./teams-graph.js";
 import {
   createDraft,
@@ -43,6 +47,8 @@ import {
   searchLoopFiles,
   updateLoopFile,
 } from "./loop.js";
+import { resolveChatName, saveChats } from "./chat-map.js";
+import { capBody, capNewestLines } from "./text-cap.js";
 
 // Unified Microsoft Graph MCP server — merges teams-chat, outlook, and ms-loop
 // (CRNA identity only) into one process/token cache. See packages/msgraph-auth
@@ -60,6 +66,15 @@ function toolError(err: unknown) {
     content: [{ type: "text" as const, text: `Error: ${message}` }],
     isError: true as const,
   };
+}
+
+// The name map is a convenience: a failed save never fails the read that found the chats.
+async function rememberChatNames(chats: ChatSummary[]): Promise<void> {
+  try {
+    await saveChats(chats, await getMyDisplayName());
+  } catch (err) {
+    console.error(`[msgraph] Chat name map not saved: ${(err as Error).message}`);
+  }
 }
 
 function formatDate(iso: string): string {
@@ -84,6 +99,7 @@ server.tool(
   async ({ count }) => {
     try {
       const chats = await listChats(count);
+      await rememberChatNames(chats);
       const lines = chats.map((c, i) => {
         const members = c.members.join(", ");
         const topic = c.topic ? ` — "${c.topic}"` : "";
@@ -107,42 +123,79 @@ server.tool(
 
 server.tool(
   "teams_read_chat",
-  "Read messages from a specific Teams chat. Use teams_list_chats or teams_find_chat first to get the chat ID. Supports pagination for more than 50 messages.",
+  "Read messages from a specific Teams chat, by chatId or by chatName (a chat teams_find_chat or teams_list_chats found before, saved across sessions). Supports pagination for more than 50 messages. since and maxChars keep the result small.",
   {
     chatId: z
       .string()
-      .describe("The chat ID (from teams_list_chats or teams_find_chat)"),
+      .optional()
+      .describe("The chat ID (from teams_list_chats or teams_find_chat). Pass this or chatName."),
+    chatName: z
+      .string()
+      .optional()
+      .describe("The chat's name instead of its ID: the topic, or the other person for a 1:1 (exact, case-insensitive)"),
     count: z
       .number()
       .min(1)
       .max(200)
       .default(30)
       .describe("Number of recent messages to return (default 30, max 200). Paginates automatically."),
+    since: z
+      .string()
+      .optional()
+      .describe("Only messages sent at or after this time: 2026-12-01 (local midnight) or an ISO date-time. count still caps them."),
+    maxChars: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe("Cap on the text returned. Keeps the newest messages whole, leaves older ones out first, and says what it cut. Default: no cap."),
     includeImages: z
       .boolean()
       .default(false)
       .describe("Fetch and return inline images/screenshots as image content blocks (slower when true)"),
   },
-  async ({ chatId, count, includeImages }) => {
+  async ({ chatId, chatName, count, since, maxChars, includeImages }) => {
     try {
-      const messages = await readChatMessages(chatId, count);
+      let id = chatId;
+      if (!id) {
+        if (!chatName) throw new Error("Pass chatId or chatName.");
+        const resolved = await resolveChatName(chatName);
+        if ("message" in resolved) {
+          return { content: [{ type: "text" as const, text: resolved.message }] };
+        }
+        id = resolved.id;
+      }
+
+      const sinceDate = since === undefined ? undefined : parseSince(since);
+      const { messages, more } = await readChat(id, count, sinceDate);
       const content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] = [];
 
-      for (const m of messages) {
+      if (more) {
+        content.push({
+          type: "text" as const,
+          text: `[Only the newest ${count} messages since ${since} shown; more were sent in that time. Raise count (max 200) to read them.]\n`,
+        });
+      }
+
+      const lines = messages.map((m) => {
         const date = new Date(m.createdAt).toLocaleString();
         const imageTag = !includeImages && m.hostedContentIds.length > 0
           ? ` [📎 ${m.hostedContentIds.length} image${m.hostedContentIds.length > 1 ? "s" : ""}]`
           : "";
-        content.push({
-          type: "text" as const,
-          // VS Code joins text blocks with no separator, so each message ends its own line.
-          text: `[${date}] ${m.from} (msgId: ${m.id}): ${m.body}${imageTag}\n`,
-        });
+        // VS Code joins text blocks with no separator, so each message ends its own line.
+        return `[${date}] ${m.from} (msgId: ${m.id}): ${m.body}${imageTag}\n`;
+      });
+      const capped = capNewestLines(lines, maxChars);
+      if (capped.note) content.push({ type: "text" as const, text: capped.note });
+
+      for (const [i, text] of capped.lines.entries()) {
+        const m = messages[capped.firstKept + i];
+        content.push({ type: "text" as const, text });
 
         if (includeImages) {
           for (const contentId of m.hostedContentIds) {
             try {
-              const img = await getMessageHostedContent(chatId, m.id, contentId);
+              const img = await getMessageHostedContent(id, m.id, contentId);
               content.push({
                 type: "image" as const,
                 data: img.data,
@@ -159,7 +212,10 @@ server.tool(
       }
 
       if (content.length === 0) {
-        content.push({ type: "text" as const, text: "No messages found in this chat." });
+        content.push({
+          type: "text" as const,
+          text: since === undefined ? "No messages found in this chat." : `No messages in this chat since ${since}.`,
+        });
       }
 
       return { content };
@@ -171,15 +227,19 @@ server.tool(
 
 server.tool(
   "teams_find_chat",
-  "Find a Teams chat by participant name or chat topic. Searches through all available chats (paginated, not just recent 50). Returns matching chats with their IDs.",
+  "Find a Teams chat by participant name or chat topic. Searches through all available chats (paginated, not just recent 50). Returns each match's ID, type and name (the topic, or the members of an untitled chat) and saves the names, so teams_read_chat can take chatName next time.",
   {
     query: z
       .string()
       .describe(
         "Person name or chat topic to search for (partial match, case-insensitive)"
       ),
+    details: z
+      .boolean()
+      .default(false)
+      .describe("Also list every member and the last message preview (the longer output from before)"),
   },
-  async ({ query }) => {
+  async ({ query, details }) => {
     try {
       const chats = await findChatByParticipant(query);
 
@@ -194,15 +254,10 @@ server.tool(
         };
       }
 
-      const lines = chats.map((c, i) => {
-        const members = c.members.join(", ");
-        const topic = c.topic ? ` — "${c.topic}"` : "";
-        const preview = c.lastMessage ? `\n   Last: ${c.lastMessage}` : "";
-        return `${i + 1}. [${c.chatType}] ${members}${topic}${preview}\n   ID: ${c.id}`;
-      });
-
+      await rememberChatNames(chats);
+      const myName = details ? undefined : await getMyDisplayName();
       return {
-        content: [{ type: "text" as const, text: lines.join("\n\n") }],
+        content: [{ type: "text" as const, text: formatChatHits(chats, { details, myName }) }],
       };
     } catch (err) {
       return toolError(err);
@@ -627,13 +682,19 @@ server.tool(
 
 server.tool(
   "outlook_read",
-  "Read the full content of a specific email by its ID. Use outlook_inbox or outlook_search first to find the ID.",
+  "Read the full content of a specific email by its ID. Use outlook_inbox or outlook_search first to find the ID. maxChars caps the body.",
   {
     messageId: z
       .string()
       .describe("The email message ID (from outlook_inbox or outlook_search)"),
+    maxChars: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe("Cap on the body's length; the headers always come whole and a cut says how much was left out. Default: the whole body."),
   },
-  async ({ messageId }) => {
+  async ({ messageId, maxChars }) => {
     try {
       const msg = await readMessage(messageId);
 
@@ -648,7 +709,7 @@ server.tool(
         `Read: ${msg.isRead ? "Yes" : "No"}`,
         "",
         "--- Body ---",
-        msg.body,
+        capBody(msg.body, maxChars),
       ].filter(Boolean);
 
       return {
