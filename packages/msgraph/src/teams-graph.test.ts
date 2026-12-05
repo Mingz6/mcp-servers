@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyMentions, markdownToHtml, sendRequest } from "./teams-graph.js";
+import { applyMentions, graphError, markdownToHtml, retryAfterMs, sendRequest } from "./teams-graph.js";
 
 test("a blank line between paragraphs is one Teams spacer paragraph, not a <br>", () => {
   assert.equal(markdownToHtml("one\n\ntwo"), "<p>one</p><p>&nbsp;</p><p>two</p>");
@@ -57,4 +57,24 @@ test("no reply-to is a plain post; a reply-to quotes that message the way the cl
     path: "/chats/19%3Aa%40thread.v2/messages/replyWithQuote",
     body: { messageIds: ["1761762492000"], replyMessage: payload },
   });
+});
+
+test("Retry-After in seconds or as an HTTP date becomes milliseconds; anything else is no hint", () => {
+  const now = Date.parse("2026-12-05T10:00:00Z");
+  assert.equal(retryAfterMs("7", now), 7000);
+  assert.equal(retryAfterMs(" 0 ", now), 0);
+  assert.equal(retryAfterMs("Sat, 05 Dec 2026 10:00:12 GMT", now), 12_000);
+  assert.equal(retryAfterMs("Sat, 05 Dec 2026 09:59:00 GMT", now), 0);
+  for (const junk of [null, "", "soon", "7.5", "-3"]) assert.equal(retryAfterMs(junk, now), undefined, String(junk));
+});
+
+test("a refused Graph call keeps its old message and carries the Retry-After wait", async () => {
+  const throttled = await graphError(
+    new Response('{"error":{"code":"TooManyRequests"}}', { status: 429, headers: { "Retry-After": "5" } }),
+  );
+  assert.equal(throttled.message, 'Graph API 429: {"error":{"code":"TooManyRequests"}}');
+  assert.equal(throttled.retryAfterMs, 5000);
+  const denied = await graphError(new Response("Forbidden", { status: 403 }));
+  assert.equal(denied.message, "Graph API 403: Forbidden");
+  assert.equal(denied.retryAfterMs, undefined);
 });
