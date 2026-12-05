@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cut, htmlToText, mailMessages, toMailMessage, toReaderChat, toReaderMails, toReaderMessage } from "./reader.js";
+import { cut, htmlToText, mailMessages, toMailMessage, toReaderChat, toReaderMails, toReaderMessage, withRetry } from "./reader.js";
 
 const ME = "me-id";
 const chat = (over: Record<string, unknown> = {}) => ({
@@ -112,4 +112,28 @@ test("a conversation reads oldest first, and a mail he sent himself (in two fold
   });
   const rows = mailMessages([mail("c", "<3@x>", "2026-12-04T12:00:00Z"), mail("b", "<2@x>", "2026-12-04T11:00:00Z"), mail("b2", "<2@x>", "2026-12-04T11:00:00Z"), mail("a", "<1@x>", "2026-12-04T10:00:00Z")], "ming@x.test");
   assert.deepEqual(rows.map((r) => r.id), ["a", "b", "c"]);
+});
+
+test("a throttled or busy Graph answer is tried once more; any other error, and a second refusal, is not", async () => {
+  const answers = (list: (string | Error)[]) => {
+    let calls = 0;
+    const run = async () => {
+      const next = list[calls++];
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    return { run, calls: () => calls };
+  };
+  const throttled = answers([new Error('Graph API 429: {"error":{"code":"TooManyRequests"}}'), "ok"]);
+  assert.equal(await withRetry(throttled.run, 1), "ok");
+  assert.equal(throttled.calls(), 2);
+  const busy = answers([new Error("Graph API 503: busy"), new Error("Graph API 503: still busy"), "never"]);
+  await assert.rejects(withRetry(busy.run, 1), /still busy/);
+  assert.equal(busy.calls(), 2);
+  const denied = answers([new Error("Graph API 403: Forbidden"), "never"]);
+  await assert.rejects(withRetry(denied.run, 1), /403/);
+  assert.equal(denied.calls(), 1);
+  const signedOut = answers([new Error("SIGN_IN_REQUIRED: no cached token"), "never"]);
+  await assert.rejects(withRetry(signedOut.run, 1), /SIGN_IN_REQUIRED/);
+  assert.equal(signedOut.calls(), 1);
 });

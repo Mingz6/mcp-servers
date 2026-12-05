@@ -1,7 +1,7 @@
 // Read-only shapes for a message list outside Teams and Outlook (brain scripts/hq-messages.py runs
 // `cli.js threads | chat | mail-thread` for the Ming HQ panel). Nothing here writes: no mark-read, no send,
 // no draft. What leaves this file is plain text cut to a size; HTML and attachment bytes never do.
-import { graphFetch } from "./teams-graph.js";
+import { graphFetch as graphFetchOnce } from "./teams-graph.js";
 
 const PREVIEW_CHARS = 200;
 const MESSAGE_CHARS = 4000;
@@ -10,6 +10,23 @@ const MAIL_THREAD_TOP = 25;
 const IMAGE = "[图片]";
 const DELETED = "[已删除]";
 const NO_TEXT = "[没有正文]";
+const RETRY_MS = 3000;
+
+/**
+ * Graph answers "too many requests" (429) or "busy" (503, 504) now and then, more so when the Mini's scanner and a
+ * message list read the same account. One more try after a short wait; anything else, and a second refusal, is the error.
+ */
+export async function withRetry<T>(run: () => Promise<T>, waitMs = RETRY_MS): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (!/^Graph API (429|503|504)\b/.test(String((err as Error)?.message))) throw err;
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    return run();
+  }
+}
+
+const graphFetch: typeof graphFetchOnce = (path, params, extraHeaders) => withRetry(() => graphFetchOnce(path, params, extraHeaders));
 
 const ENTITIES: Record<string, string> = { nbsp: " ", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
 
