@@ -19,6 +19,7 @@ process.env.MSGRAPH_MCP_TENANT_ID ||= process.env.TEAMS_MCP_TENANT_ID;
 process.env.MSGRAPH_MCP_SILENT_ONLY = "1";
 
 const BOOLEAN_FLAGS = new Set(["sender-only", "draft"]);
+const READ_LIMIT_MS = 20_000;
 
 function out(result: Record<string, unknown>, code: number): never {
   console.log(JSON.stringify(result));
@@ -60,6 +61,9 @@ async function main(): Promise<void> {
   };
 
   if (cmd === "threads" || cmd === "chat" || cmd === "mail-thread") {
+    // A read is asked for again in a minute or two, so one that hangs is given up here. Without this a caller that
+    // was itself killed left this process waiting on Graph for hours, one more for each later read.
+    setTimeout(() => out({ ok: false, error: `no answer from Graph in ${READ_LIMIT_MS / 1000} s` }, 1), READ_LIMIT_MS).unref();
     const reader = await import("./reader.js");
     const read =
       cmd === "threads" ? await reader.listThreads(count("chats", 30, 50), count("mails", 40, 100))

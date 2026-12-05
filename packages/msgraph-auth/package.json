@@ -6,7 +6,8 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "tsc"
+    "build": "tsc",
+    "test": "npm run build && node --test dist/*.test.js"
   },
   "dependencies": {
     "@azure/msal-node": "^2.16.0"

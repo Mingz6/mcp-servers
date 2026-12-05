@@ -15,6 +15,26 @@ import { join } from "path";
  * logic from needing to be hand-patched three times (see commit bfd82fe for the bug
  * that triggered the dedup: a single fix had to be applied identically to all three).
  */
+
+let atomicWrites = 0;
+
+/**
+ * Replace a file in one step: the whole text goes to a temp file that is this process's (and this write's) own,
+ * then a rename. One temp name for every process let two of them fill the same file at once, one's tail after
+ * the other's text, and the rename published a token cache nobody could parse: the next reader deleted it and
+ * every server was signed out. Several processes refresh the token at the same moment now (the MCP servers, the
+ * 07:00 sender, a message list read from three VS Code windows).
+ */
+export async function writeFileAtomic(path: string, data: string, mode = 0o600): Promise<void> {
+  const tmp = `${path}.${process.pid}.${++atomicWrites}.tmp`;
+  try {
+    await writeFile(tmp, data, { mode });
+    await rename(tmp, path);
+  } catch (err) {
+    await unlink(tmp).catch(() => {});
+    throw err;
+  }
+}
 export interface MsGraphAuthConfig {
   /** Env var prefix, e.g. "TEAMS_MCP" reads `${prefix}_CLIENT_ID` / `_TENANT_ID` / `_CACHE_DIR`. */
   envPrefix: string;
@@ -96,7 +116,6 @@ export function createMsGraphAuth(config: MsGraphAuthConfig): MsGraphAuth {
       `${process.env[`${envPrefix}_TENANT_ID`] || "common"}__${process.env[`${envPrefix}_CLIENT_ID`] || "unknown"}`
     );
   const CACHE_PATH = join(CACHE_DIR, "token-cache.json");
-  const CACHE_TMP_PATH = `${CACHE_PATH}.tmp`;
   const LOCK_PATH = join(CACHE_DIR, "auth-lock.json");
   const LOCK_TTL_MS = 20 * 60 * 1000; // generous cap; narrowed to the real code's expiresIn once known
 
@@ -217,10 +236,8 @@ export function createMsGraphAuth(config: MsGraphAuthConfig): MsGraphAuth {
 
   async function saveCache(cache: string): Promise<void> {
     await mkdir(CACHE_DIR, { recursive: true, mode: 0o700 });
-    // Atomic write: full file to .tmp, then rename. Prevents partial/concurrent writes
-    // from corrupting the cache (which makes MSAL throw on every subsequent call).
-    await writeFile(CACHE_TMP_PATH, cache, { mode: 0o600 });
-    await rename(CACHE_TMP_PATH, CACHE_PATH);
+    // A corrupt cache makes MSAL throw on every later call, so the file is only ever replaced whole.
+    await writeFileAtomic(CACHE_PATH, cache);
   }
 
   async function getMsalInstance(): Promise<PublicClientApplication> {
