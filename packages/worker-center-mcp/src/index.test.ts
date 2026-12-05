@@ -295,7 +295,7 @@ test("fresh data is served without a refresh", async () => {
   await withServer(env, async (call) => {
     const r = await call("worker_status", { limit: 1 });
     assert.equal(r.isError, false, r.text);
-    assert.doesNotMatch(r.text, /old/);
+    assert.doesNotMatch(r.text, /h old/);
   });
   assert.equal(scpCalls(env), 0);
 });
@@ -342,7 +342,7 @@ test("a refresh that brings newer data replaces the local copy", async () => {
     async (call) => {
       const r = await call("worker_status", { limit: 1 });
       assert.equal(r.isError, false, r.text);
-      assert.doesNotMatch(r.text, /old/, r.text);
+      assert.doesNotMatch(r.text, /h old/, r.text);
     },
     { FAKE_SCP_SRC: newer.db }
   );
@@ -356,7 +356,7 @@ test("a refresh never swaps in an older or empty copy", async () => {
       async (call) => {
         const r = await call("worker_status", { limit: 1 });
         assert.equal(r.isError, false, r.text);
-        assert.match(r.text, /30\.0h old/, r.text);
+        assert.match(r.text, /30\.0h old.*its copy is older/, r.text);
       },
       { FAKE_SCP_SRC: remote.db }
     );

@@ -17,13 +17,22 @@ function textResult(text: string, warning: string | null = null) {
   return { content: [{ type: "text" as const, text: warning ? `${warning}\n\n${text}` : text }] };
 }
 
-function formatRows(rows: Record<string, unknown>[]): string {
+// A newline or a | inside a value (a worker's traceback, a listing title) would start a new row or column.
+function formatCell(value: unknown): string {
+  return String(value ?? "").replace(/\|/g, "\\|").replace(/\r\n|\r|\n/g, "\\n");
+}
+
+function formatTable(columns: string[], rows: unknown[][]): string {
   if (rows.length === 0) return "No results.";
-  const keys = Object.keys(rows[0]!);
-  const header = keys.join(" | ");
-  const sep = keys.map(() => "---").join(" | ");
-  const body = rows.map((r) => keys.map((k) => r[k] ?? "").join(" | ")).join("\n");
+  const header = columns.join(" | ");
+  const sep = columns.map(() => "---").join(" | ");
+  const body = rows.map((r) => r.map(formatCell).join(" | ")).join("\n");
   return `${header}\n${sep}\n${body}`;
+}
+
+function formatRows(rows: Record<string, unknown>[]): string {
+  const keys = Object.keys(rows[0] ?? {});
+  return formatTable(keys, rows.map((r) => keys.map((k) => r[k])));
 }
 
 // ─── worker_status ───────────────────────────────────────────────────────────
@@ -33,7 +42,7 @@ server.tool(
   "Get recent run history for workers. Shows last N runs with status, duration, and errors.",
   {
     worker: z.string().optional().describe("Filter to a specific worker name. Omit for all workers."),
-    limit: z.number().min(1).max(200).default(20).describe("Number of recent runs to return."),
+    limit: z.number().int().min(1).max(200).default(20).describe("Number of recent runs to return."),
     errorsOnly: z.boolean().default(false).describe("Only show failed runs."),
   },
   async ({ worker, limit, errorsOnly }) => {
@@ -70,7 +79,7 @@ server.tool(
   {
     worker: z.string().optional().describe("Filter by worker (price_watch, retail_monitor, apple_refurb, etc.)"),
     productKey: z.string().optional().describe("Filter by product_key for a specific item."),
-    limit: z.number().min(1).max(200).default(30).describe("Max rows to return."),
+    limit: z.number().int().min(1).max(200).default(30).describe("Max rows to return."),
   },
   async ({ worker, productKey, limit }) => {
     try {
@@ -107,7 +116,7 @@ server.tool(
   {
     minDropPct: z.number().min(0).max(100).default(5).describe("Minimum drop percentage to include."),
     days: z.number().min(1).max(90).default(7).describe("Look back N days."),
-    limit: z.number().min(1).max(100).default(20).describe("Max results."),
+    limit: z.number().int().min(1).max(100).default(20).describe("Max results."),
   },
   async ({ minDropPct, days, limit }) => {
     try {
@@ -144,7 +153,7 @@ server.tool(
     source: z.string().optional().describe("Filter by source (apple-refurb, facebook, kijiji, ebay-sold)."),
     sku: z.string().optional().describe("Filter by SKU (m4-base, m4-pro-12, m4-pro-14)."),
     maxPrice: z.number().optional().describe("Maximum price filter."),
-    limit: z.number().min(1).max(200).default(30).describe("Max results."),
+    limit: z.number().int().min(1).max(200).default(30).describe("Max results."),
   },
   async ({ source, sku, maxPrice, limit }) => {
     try {
@@ -162,7 +171,7 @@ server.tool(
         sql += " AND sku = ?";
         params.push(sku);
       }
-      if (maxPrice) {
+      if (maxPrice !== undefined) {
         sql += " AND price <= ?";
         params.push(maxPrice);
       }
@@ -184,7 +193,7 @@ server.tool(
   "View job application verdict cache — what was applied to, skipped, and why. verdict_json contains the full decision.",
   {
     status: z.enum(["qualified", "rejected"]).optional().describe("Filter by the qualified flag inside verdict_json. Omit for all."),
-    limit: z.number().min(1).max(100).default(30).describe("Max results."),
+    limit: z.number().int().min(1).max(100).default(30).describe("Max results."),
   },
   async ({ status, limit }) => {
     try {
@@ -215,7 +224,7 @@ server.tool(
   {
     worker: z.string().optional().describe("Filter by worker name."),
     channel: z.string().optional().describe("Filter by channel (imessage, ntfy, report)."),
-    limit: z.number().min(1).max(100).default(20).describe("Max results."),
+    limit: z.number().int().min(1).max(100).default(20).describe("Max results."),
   },
   async ({ worker, channel, limit }) => {
     try {
@@ -245,28 +254,45 @@ server.tool(
 
 // ─── worker_query (freeform read-only SQL) ───────────────────────────────────
 
-const BLOCKED_KEYWORDS = /\b(DROP|DELETE|UPDATE|INSERT|ALTER|CREATE|ATTACH|DETACH|REPLACE|PRAGMA\s+(?!table_info|table_list))\b/i;
+const MAX_QUERY_ROWS = 500;
 
 server.tool(
   "worker_query",
   "Execute freeform read-only SQL against market.db. Blocks mutating statements. Use for advanced queries not covered by other tools.",
   {
     sql: z.string().describe("SQL SELECT query to execute."),
-    limit: z.number().min(1).max(500).default(50).describe("Max rows (appended as LIMIT if not present)."),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_QUERY_ROWS)
+      .default(50)
+      .describe("Max rows returned. Reading stops there, whatever LIMIT the SQL has."),
   },
   async ({ sql, limit }) => {
     try {
-      if (BLOCKED_KEYWORDS.test(sql)) {
+      const { db, warning } = getFreshDb();
+      const stmt = db.prepare(sql);
+      // SQLite's own verdict on the compiled statement, not a keyword list: the list it replaces blocked
+      // reads like LIKE '%drop%' or replace(). The connection is opened read-only underneath either way.
+      if (!stmt.reader || !stmt.readonly) {
         return toolError("Mutating SQL blocked. This server is read-only.");
       }
-
-      const { db, warning } = getFreshDb();
-      const normalized = sql.trim().replace(/;$/, "");
-      const hasLimit = /\bLIMIT\s+\d+/i.test(normalized);
-      const finalSql = hasLimit ? normalized : `${normalized} LIMIT ${limit}`;
-
-      const rows = db.prepare(finalSql).all() as Record<string, unknown>[];
-      return textResult(formatRows(rows), warning);
+      const columns = stmt.columns().map((c) => c.name);
+      const rows: unknown[][] = [];
+      let truncated = false;
+      // Row by row, so the cap holds even when the SQL hides it (a trailing -- comment swallowed the
+      // LIMIT this used to append) and an endless recursive query stops instead of hanging the server.
+      for (const row of stmt.raw(true).iterate() as IterableIterator<unknown[]>) {
+        if (rows.length === limit) {
+          truncated = true;
+          break;
+        }
+        rows.push(row);
+      }
+      const raise = limit < MAX_QUERY_ROWS ? ` or raise limit, up to ${MAX_QUERY_ROWS}` : "";
+      const note = truncated ? `\n\n(Stopped at ${limit} rows. Narrow the query${raise}.)` : "";
+      return textResult(formatTable(columns, rows) + note, warning);
     } catch (err) {
       return toolError(err);
     }

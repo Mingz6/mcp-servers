@@ -12,7 +12,7 @@ MCP server for querying the worker-center `market.db` database. Read-only access
 | `listings` | Query active marketplace listings |
 | `job_pipeline` | View job application pipeline status |
 | `worker_notifications` | Recent alert delivery log |
-| `worker_query` | Freeform read-only SQL for advanced queries |
+| `worker_query` | Freeform read-only SQL for advanced queries; returns at most `limit` rows (max 500), whatever LIMIT the SQL has |
 
 ## Freshness
 
@@ -29,6 +29,9 @@ its data actually being current):
   not just a local caching gap).
 - **>= 72h old, even after a refresh attempt**: the tool call fails outright. Data
   that old has no value and is never silently returned as if it were current.
+
+A refresh replaces the local copy only when the Mac Mini's copy is at least as new
+(an emptied or restored db there would otherwise replace servable data with worse).
 
 Requires passwordless SSH (key-based) to the Mac Mini already set up — the same
 prerequisite `scripts/deploy-to-mini.sh` in the `worker-center` repo relies on.
