@@ -6,6 +6,13 @@
 //   cli.js mail --to A [--to B] [--cc C] --subject S
 //   cli.js reply (--internet-message-id ID | --message-id ID) [--sender-only] [--draft]
 //   cli.js mail-info --message-id ID
+//
+// Read-only, for a message list outside Teams and Outlook (brain scripts/hq-messages.py, src/reader.ts).
+// They mark nothing read and take no stdin:
+//
+//   cli.js threads [--chats N] [--mails N]     the chat list and the inbox, one row per conversation
+//   cli.js chat --chat ID [--top N]            the newest messages of one chat, oldest first
+//   cli.js mail-thread --message-id ID         the conversation one mail belongs to
 
 process.env.MSGRAPH_MCP_CLIENT_ID ||= process.env.TEAMS_MCP_CLIENT_ID;
 process.env.MSGRAPH_MCP_TENANT_ID ||= process.env.TEAMS_MCP_TENANT_ID;
@@ -47,6 +54,22 @@ async function main(): Promise<void> {
   const { cmd, opts, flags } = parse(process.argv.slice(2));
   const one = (key: string) => opts[key]?.[0];
   const need = (key: string) => one(key) ?? out({ ok: false, error: `--${key} is required` }, 1);
+  const count = (key: string, usual: number, max: number): number => {
+    const n = Number.parseInt(one(key) ?? String(usual), 10);
+    return Number.isInteger(n) && n > 0 ? Math.min(n, max) : out({ ok: false, error: `bad --${key}` }, 1);
+  };
+
+  if (cmd === "threads" || cmd === "chat" || cmd === "mail-thread") {
+    const reader = await import("./reader.js");
+    const read =
+      cmd === "threads" ? await reader.listThreads(count("chats", 30, 50), count("mails", 40, 100))
+      : cmd === "chat" ? { messages: await reader.readChat(need("chat"), count("top", 40, 50)) }
+      : await reader.readMailThread(need("message-id"));
+    // A conversation can be over 64 KB, more than a pipe takes at once: exit only after the whole line is written
+    // (out() exits at once, which cut a long mail thread off mid-string).
+    process.stdout.write(JSON.stringify({ ok: true, ...read }) + "\n", () => process.exit(0));
+    return;
+  }
 
   // Imported after the env above is set: auth.ts picks its token cache folder at import time.
   const outlook = await import("./outlook-graph.js");
@@ -86,7 +109,7 @@ async function main(): Promise<void> {
       out({ ok: true, ...(await outlook.getMessageRef(need("message-id"))) }, 0);
     }
     default:
-      out({ ok: false, error: `unknown command '${cmd}' (teams | mail | reply | mail-info)` }, 1);
+      out({ ok: false, error: `unknown command '${cmd}' (teams | mail | reply | mail-info | threads | chat | mail-thread)` }, 1);
   }
 }
 

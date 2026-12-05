@@ -2,7 +2,7 @@ import { getAccessToken } from "./auth.js";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 
-async function graphFetch(
+export async function graphFetch(
   path: string,
   params?: Record<string, string>,
   extraHeaders?: Record<string, string>
