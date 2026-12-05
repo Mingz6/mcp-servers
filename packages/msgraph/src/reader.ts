@@ -1,6 +1,7 @@
 // Read-only shapes for a message list outside Teams and Outlook (brain scripts/hq-messages.py runs
 // `cli.js threads | chat | mail-thread` for the Ming HQ panel). Nothing here writes: no mark-read, no send,
 // no draft. What leaves this file is plain text cut to a size; HTML and attachment bytes never do.
+import { idSegment } from "./outlook-graph.js";
 import { graphFetch as graphFetchOnce } from "./teams-graph.js";
 
 const PREVIEW_CHARS = 200;
@@ -274,7 +275,7 @@ export async function readMailThread(messageId: string): Promise<{ subject: stri
   const text = { Prefer: 'outlook.body-content-type="text"' };
   const [me, mail] = await Promise.all([
     myself(),
-    graphFetch(`/me/messages/${encodeURIComponent(messageId)}`, {
+    graphFetch(`/me/messages/${idSegment(messageId)}`, {
       $select: "id,conversationId,subject,from,receivedDateTime,sentDateTime,body,bodyPreview,hasAttachments,isDraft,webLink",
     }, text),
   ]);
