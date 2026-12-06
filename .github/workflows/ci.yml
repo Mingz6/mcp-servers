@@ -58,3 +58,6 @@ jobs:
       - name: wechat OCR and scheduled-capture tests
         working-directory: packages/wechat
         run: python -m unittest test_wechat_ocr test_wechat_scheduled test_container_snapshot -v
+      - name: xiaohongshu run.sh tests
+        working-directory: packages/xiaohongshu
+        run: python -m unittest test_run_sh -v
