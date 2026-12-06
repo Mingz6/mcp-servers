@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createReader, cut, fileNames, mailMessages, readOnlyFetch, toMailMessage, toReaderMails, withRetry, type Fetch } from "./reader.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const GRAPH = "https://graph.microsoft.com/v1.0";
+
+interface Call { url: URL; method: string; headers: Record<string, string>; body: unknown }
+
+/** A made-up Graph: answers by path, records every request as it reached the network. */
+function fakeGraph(answer: (url: URL) => { status?: number; body: unknown }) {
+  const calls: Call[] = [];
+  const fetch: Fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    calls.push({ url: u, method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body });
+    const { status = 200, body } = answer(u);
+    return { ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) };
+  };
+  return { fetch, calls };
+}
+
+const mail = (id: string, conversationId: string, at: string, over: Record<string, unknown> = {}) => ({
+  id, conversationId, receivedDateTime: at, isRead: true, subject: `s-${id}`, bodyPreview: " a\r\n b ", hasAttachments: false,
+  from: { emailAddress: { name: `Sender ${id}`, address: `${id}@example.test` } }, webLink: `https://outlook.live.com/owa/?ItemID=${id}`, ...over,
+});
+
+test("readOnlyFetch lets a GET to Graph through and refuses everything else before it is sent", async () => {
+  const { fetch, calls } = fakeGraph(() => ({ body: { value: [] } }));
+  const get = readOnlyFetch(fetch);
+  await get(`${GRAPH}/me/messages`, { headers: { Authorization: "Bearer t" } });
+  await get(`${GRAPH}/me/messages`, { method: "get" });
+  for (const method of ["POST", "PATCH", "PUT", "DELETE", "post"]) {
+    await assert.rejects(get(`${GRAPH}/me/sendMail`, { method }), /read-only/, method);
+  }
+  await assert.rejects(get(`${GRAPH}/me/messages`, { method: "GET", body: "{}" }), /read-only: a request with a body/);
+  await assert.rejects(get("https://evil.example/v1.0/me", {}), /only Graph/, "the token never goes to another host");
+  await assert.rejects(get("https://graph.microsoft.com.evil.example/v1.0/me", {}), /only Graph/);
+  assert.deepEqual(calls.map((c) => c.method), ["GET", "GET"], "only the two GETs reached the network");
+});
+
+test("the inbox is one row per conversation: its newest mail, who wrote, a count, the unread ones, the newest 40", () => {
+  const rows = toReaderMails([
+    mail("3", "c1", "2026-12-04T12:00:00Z", { isRead: false }),
+    mail("2", "c2", "2026-12-04T11:00:00Z"),
+    mail("1", "c1", "2026-12-04T10:00:00Z", { isRead: false, hasAttachments: true }),
+    mail("0", "c1", "2026-12-04T09:00:00Z", { from: { emailAddress: { name: "Sender 3", address: "x@example.test" } } }),
+    { id: "no-date" },
+  ]);
+  assert.equal(rows.length, 2);
+  assert.deepEqual([rows[0].id, rows[0].count, rows[0].unread, rows[0].hasAttachments, rows[0].preview, rows[0].people],
+    ["3", 3, 2, true, "a b", ["Sender 3", "Sender 1"]]);
+  assert.deepEqual([rows[1].id, rows[1].count, rows[1].unread, rows[1].link], ["2", 1, 0, "https://outlook.live.com/owa/?ItemID=2"]);
+  const many = Array.from({ length: 90 }, (_, i) => mail(`m${i}`, `c${i}`, `2026-12-04T10:${String(i % 60).padStart(2, "0")}:00Z`));
+  assert.equal(toReaderMails(many).length, 40);
+});
+
+test("a mail shows only what it added, its file names when they were looked up, and his own is marked", () => {
+  const msg = {
+    id: "9", receivedDateTime: "2026-12-04T12:00:00Z", hasAttachments: true,
+    from: { emailAddress: { name: "Ming", address: "Me@Example.test" } },
+    uniqueBody: { contentType: "text", content: "Thanks.\r\n" }, body: { contentType: "text", content: "Thanks.\r\n> older" },
+  };
+  assert.deepEqual(toMailMessage(msg, "me@example.test", ["plan.pdf"]), { id: "9", from: "Ming", me: true, at: "2026-12-04T12:00:00Z", text: "Thanks.", attachments: ["plan.pdf"], system: false });
+  assert.deepEqual(toMailMessage(msg, "")!.attachments, ["附件在 Outlook 里看"], "not looked up: a line says there are files");
+  assert.equal(toMailMessage({ ...msg, isDraft: true }, ""), null, "a draft is not part of the conversation");
+  assert.equal(toMailMessage({ id: "10", receivedDateTime: "2026-12-04T12:00:00Z" }, "")!.text, "[没有正文]");
+  assert.equal(toMailMessage({ ...msg, uniqueBody: { contentType: "html", content: "<p>hi <b>there</b></p><script>x()</script>" } }, "")!.text, "hi there");
+  assert.deepEqual(fileNames([{ name: "a.pdf" }, { name: "logo.png", isInline: true }, { name: "" }, { name: 7 }, null, { name: "x".repeat(300) }]),
+    ["a.pdf", `${"x".repeat(119)}…`], "an inline picture is part of the body, not a file");
+  const rows = mailMessages([mail("b", "c", "2026-12-04T11:00:00Z", { internetMessageId: "<2@x>" }), mail("b2", "c", "2026-12-04T11:00:00Z", { internetMessageId: "<2@x>" }),
+    mail("a", "c", "2026-12-04T10:00:00Z", { internetMessageId: "<1@x>" })], "");
+  assert.deepEqual(rows.map((r) => r.id), ["a", "b"], "oldest first, a mail in two folders once");
+});
+
+test("cut counts characters, so an emoji is never left as half a pair", () => {
+  assert.equal(cut("ab😀cd", 4), "ab😀…");
+});
+
+test("threads is one GET of the inbox, newest first, the fields a row needs and no body", async () => {
+  const { fetch, calls } = fakeGraph(() => ({ body: { value: [mail("2", "c2", "2026-12-04T11:00:00Z", { isRead: false })] } }));
+  const reader = createReader({ fetch, token: async () => "tok", retryMs: 1 });
+  const read = await reader.listThreads(80);
+  assert.deepEqual(read.outlook.items.map((r) => [r.id, r.unread]), [["2", 1]]);
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.equal(call.method, "GET");
+  assert.equal(call.url.pathname, "/v1.0/me/mailFolders/inbox/messages");
+  assert.equal(call.url.searchParams.get("$top"), "80");
+  assert.equal(call.url.searchParams.get("$orderby"), "receivedDateTime desc");
+  assert.doesNotMatch(call.url.searchParams.get("$select")!, /(^|,)(body|uniqueBody)(,|$)/, "a list reads previews, not bodies");
+  assert.equal(call.headers.Authorization, "Bearer tok");
+  await reader.listThreads(500);
+  assert.equal(calls[1].url.searchParams.get("$top"), "100", "never more than 100 mails");
+});
+
+test("mail-thread reads the conversation and the file names with GETs only, his replies marked, oldest first", async () => {
+  const thread = [
+    mail("m3", "conv'1", "2026-12-04T12:00:00Z", { uniqueBody: { contentType: "text", content: "third" }, hasAttachments: true }),
+    mail("m2", "conv'1", "2026-12-04T11:00:00Z", { uniqueBody: { contentType: "text", content: "mine" }, from: { emailAddress: { name: "Me", address: "me@example.test" } } }),
+    mail("m1", "conv'1", "2026-12-04T10:00:00Z", { uniqueBody: { contentType: "text", content: "first" }, hasAttachments: true }),
+    mail("d", "conv'1", "2026-12-04T12:30:00Z", { isDraft: true, hasAttachments: true }),
+  ];
+  const { fetch, calls } = fakeGraph((u) => {
+    if (u.pathname === "/v1.0/me") return { body: { userPrincipalName: "Me@Example.test" } };
+    if (u.pathname === "/v1.0/me/messages/m3") return { body: { ...thread[0], subject: "Plans", webLink: "https://outlook.live.com/owa/?ItemID=m3" } };
+    if (u.pathname === "/v1.0/me/messages") return { body: { value: thread } };
+    if (u.pathname === "/v1.0/me/messages/m3/attachments") return { body: { value: [{ name: "plan.pdf" }, { name: "sig.png", isInline: true }] } };
+    if (u.pathname === "/v1.0/me/messages/m1/attachments") return { status: 500, body: { error: "x" } };
+    return { status: 404, body: {} };
+  });
+  const read = await createReader({ fetch, token: async () => "tok", retryMs: 1 }).readMailThread("m3");
+  assert.equal(read.subject, "Plans");
+  assert.equal(read.link, "https://outlook.live.com/owa/?ItemID=m3");
+  assert.deepEqual(read.messages.map((m) => [m.id, m.text, m.me, m.attachments]),
+    [["m1", "first", false, ["附件在 Outlook 里看"]], ["m2", "mine", true, []], ["m3", "third", false, ["plan.pdf"]]]);
+  assert.ok(calls.every((c) => c.method === "GET" && c.body === undefined), "every request was a GET with no body");
+  const list = calls.find((c) => c.url.pathname === "/v1.0/me/messages")!;
+  assert.match(list.url.searchParams.get("$filter")!, /conversationId eq 'conv''1'$/, "a quote in the id is doubled, so it stays one value");
+  assert.equal(list.headers.Prefer, 'outlook.body-content-type="text"');
+  assert.deepEqual(calls.filter((c) => c.url.pathname.endsWith("/attachments")).map((c) => c.url.searchParams.get("$select")),
+    ["name,isInline,contentType", "name,isInline,contentType"], "names only: never contentBytes, and none for a draft");
+});
+
+test("a conversation filter Graph refuses falls back, and last the one mail alone", async () => {
+  const one = mail("m1", "c", "2026-12-04T10:00:00Z", { body: { contentType: "text", content: "whole" } });
+  const { fetch, calls } = fakeGraph((u) => {
+    if (u.pathname === "/v1.0/me") return { body: { mail: "me@example.test" } };
+    if (u.pathname === "/v1.0/me/messages/m1") return { body: one };
+    return { status: 400, body: { error: { code: "InefficientFilter" } } };
+  });
+  const read = await createReader({ fetch, token: async () => "tok", retryMs: 1 }).readMailThread("m1");
+  assert.deepEqual(read.messages.map((m) => m.text), ["whole"]);
+  assert.equal(calls.filter((c) => c.url.pathname === "/v1.0/me/messages").length, 2);
+});
+
+test("a lapsed sign-in comes out as SIGN_IN_REQUIRED before any request", async () => {
+  const { fetch, calls } = fakeGraph(() => ({ body: {} }));
+  const reader = createReader({ fetch, token: async () => { throw new Error("SIGN_IN_REQUIRED: no cached token"); }, retryMs: 1 });
+  await assert.rejects(reader.listThreads(), /^Error: SIGN_IN_REQUIRED/);
+  assert.equal(calls.length, 0);
+});
+
+test("a throttled or busy Graph answer is tried once more; any other error, and a second refusal, is not", async () => {
+  let n = 0;
+  const { fetch, calls } = fakeGraph(() => (n++ === 0 ? { status: 429, body: { error: "TooManyRequests" } } : { body: { value: [] } }));
+  await createReader({ fetch, token: async () => "tok", retryMs: 1 }).listThreads();
+  assert.equal(calls.length, 2);
+  const busy = fakeGraph(() => ({ status: 503, body: "busy" }));
+  await assert.rejects(createReader({ fetch: busy.fetch, token: async () => "tok", retryMs: 1 }).listThreads(), /Graph API 503/);
+  assert.equal(busy.calls.length, 2);
+  const denied = fakeGraph(() => ({ status: 403, body: "Forbidden" }));
+  await assert.rejects(createReader({ fetch: denied.fetch, token: async () => "tok", retryMs: 1 }).listThreads(), /Graph API 403/);
+  assert.equal(denied.calls.length, 1);
+  let tries = 0;
+  await assert.rejects(withRetry(async () => { tries++; throw new Error("SIGN_IN_REQUIRED: x"); }, 1), /SIGN_IN_REQUIRED/);
+  assert.equal(tries, 1);
+});
+
+test("the reader cannot reach the send helpers: it never imports graph.ts", () => {
+  const source = readFileSync(join(here, "reader.js"), "utf8");
+  assert.doesNotMatch(source, /from\s+["']\.\/graph\.js["']|import\(["']\.\/graph\.js/);
+  assert.doesNotMatch(source, /method:\s*["'](POST|PATCH|PUT|DELETE)/i);
+});
+
+test("an answer far over a pipe's 64 KB reaches the reading side whole", () => {
+  const big = "字".repeat(150_000);
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { emit } from ${JSON.stringify(join(here, "emit.js"))}; emit({ ok: true, text: ${JSON.stringify(big)} });`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).text.length, big.length);
+});
+
+test("the read commands: a lapsed sign-in exits 3 with signIn, so the panel can tell it from an error", () => {
+  const cache = mkdtempSync(join(tmpdir(), "outlook-cli-"));
+  const env = { PATH: process.env.PATH ?? "", HOME: cache, OUTLOOK_MCP_CLIENT_ID: "00000000-0000-0000-0000-000000000000", OUTLOOK_MCP_TENANT_ID: "consumers", OUTLOOK_MCP_CACHE_DIR: cache };
+  const run = (...args: string[]) => spawnSync(process.execPath, [join(here, "cli.js"), ...args], { encoding: "utf8", env, timeout: 15_000 });
+  for (const args of [["threads"], ["mail-thread", "--message-id", "AAMkAGI2TG93AAA="]]) {
+    const r = run(...args);
+    assert.equal(r.status, 3, `${args[0]}: ${r.stdout} ${r.stderr}`);
+    const out = JSON.parse(r.stdout.trim().split("\n").pop()!);
+    assert.deepEqual([out.ok, out.signIn], [false, true]);
+    assert.match(out.error, /^SIGN_IN_REQUIRED/);
+  }
+  const bad = run("mail-thread");
+  assert.equal(bad.status, 1);
+  assert.match(bad.stdout, /--message-id is required/);
+  assert.equal(run("threads", "--mails", "x").status, 1);
+});

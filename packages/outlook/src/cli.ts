@@ -5,10 +5,21 @@
 //   cli.js mail --to A [--to B] [--cc C] --subject S [--attach FILE ...]
 //   cli.js reply --message-id ID [--sender-only] [--attach FILE ...]
 //   cli.js whoami
+//
+// Read-only, for the Ming HQ panel's message list (brain scripts/hq-messages.py, src/reader.ts). They mark nothing
+// read, take no stdin, and reach Graph only through reader.ts's GET-only fetch:
+//
+//   cli.js threads [--mails N]          the inbox, one row per conversation (the newest 40, from N mails, 80 usual)
+//   cli.js mail-thread --message-id ID  the conversation one mail belongs to, oldest first, with file names
+//
+// Exit 3 with "signIn": true when the sign-in has lapsed (cli.sh login signs in again), 1 for any other failure.
 
 import { readAttachments } from "./attachments.js";
+import { emit } from "./emit.js";
 
 process.env.OUTLOOK_MCP_SILENT_ONLY = "1";
+
+const READ_LIMIT_MS = 20_000;
 
 function out(result: Record<string, unknown>, code: number): never {
   console.log(JSON.stringify(result));
@@ -45,6 +56,22 @@ async function readBody(): Promise<string> {
 async function main(): Promise<void> {
   const { cmd, opts, flags } = parse(process.argv.slice(2));
   const need = (key: string) => opts[key]?.[0] ?? out({ ok: false, error: `--${key} is required` }, 1);
+
+  if (cmd === "threads" || cmd === "mail-thread") {
+    // The panel asks again in a minute or two, so a read that hangs is given up here, not left waiting on Graph.
+    setTimeout(() => out({ ok: false, error: `no answer from Graph in ${READ_LIMIT_MS / 1000} s` }, 1), READ_LIMIT_MS).unref();
+    const n = Number.parseInt(opts.mails?.[0] ?? "80", 10);
+    if (!Number.isInteger(n) || n < 1) out({ ok: false, error: "bad --mails" }, 1);
+    // Imported after the env above is set: auth.ts reads it when it loads.
+    const { getAccessToken } = await import("./auth.js");
+    const { createReader } = await import("./reader.js");
+    const reader = createReader({ fetch: globalThis.fetch, token: getAccessToken });
+    const read = cmd === "threads" ? await reader.listThreads(Math.min(n, 100)) : await reader.readMailThread(need("message-id"));
+    // A conversation can be over 64 KB: emit exits only once the whole line is in the pipe.
+    emit({ ok: true, ...read });
+    return;
+  }
+
   // Imported after the env above is set: auth.ts reads it when it loads.
   const graph = await import("./graph.js");
 
@@ -65,7 +92,7 @@ async function main(): Promise<void> {
     case "whoami":
       out({ ok: true, ...(await graph.whoAmI()) }, 0);
     default:
-      out({ ok: false, error: `unknown command '${cmd}' (mail | reply | whoami)` }, 1);
+      out({ ok: false, error: `unknown command '${cmd}' (mail | reply | whoami | threads | mail-thread)` }, 1);
   }
 }
 

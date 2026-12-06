@@ -99,6 +99,13 @@ token. First run after adding a new instance still needs an interactive device-c
 directly in the API response (no local cache/sync layer), unlike `applemail_read` which depends
 on Mail.app having already fetched and persisted that specific message locally.
 
+## Read commands for the Ming HQ panel
+
+`cli.sh threads` (the inbox, one row per conversation) and `cli.sh mail-thread --message-id ID` (one conversation,
+oldest first, with file names) print one JSON line each. They reach Graph only through `src/reader.ts`, whose fetch
+refuses any method but GET, any body and any host but Graph, so they mark nothing read and send nothing; the tests
+prove it. A lapsed sign-in exits 3 with `"signIn": true`; `cli.sh login` signs in again with the `.env` settings loaded.
+
 ## Sending behavior
 
 `outlook_send` defaults to **draft mode** — the message lands in your Drafts folder, not the recipient's inbox. Pass `draft: false` (after explicit user confirmation in the chat) to actually send.
