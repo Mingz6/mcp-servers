@@ -101,8 +101,10 @@ on Mail.app having already fetched and persisted that specific message locally.
 
 ## Read commands for the Ming HQ panel
 
-`cli.sh threads` (the inbox, one row per conversation) and `cli.sh mail-thread --message-id ID` (one conversation,
-oldest first, with file names) print one JSON line each. They reach Graph only through `src/reader.ts`, whose fetch
+`cli.sh threads` (the inbox, one row per conversation), `cli.sh mail-thread --message-id ID` (one conversation,
+oldest first, with file names) and `cli.sh search-mail --q WORDS [--top N]` (Graph's own `$search` over every folder,
+by word, at most 50, drafts left out, no body fetched: the panel's message search) print one JSON line each. The
+words are 2 to 80 characters with no control character, checked before the sign-in. They reach Graph only through `src/reader.ts`, whose fetch
 refuses any method but GET, any body and any host but Graph, so they mark nothing read and send nothing; the tests
 prove it. A lapsed sign-in exits 3 with `"signIn": true`; `cli.sh login` signs in again with the `.env` settings loaded.
 

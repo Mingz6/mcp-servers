@@ -1,5 +1,5 @@
 // Read-only shapes of the personal mailbox for the Ming HQ panel's message list: brain scripts/hq-messages.py runs
-// `cli.js threads | mail-thread`. The rows have the shape msgraph's src/reader.ts gives for work mail, so the
+// `cli.js threads | mail-thread | search-mail`. The rows have the shape msgraph's src/reader.ts gives for work mail, so the
 // script reads both alike.
 //
 // Nothing here writes. The token this package holds can send and change mail (Mail.Send, Mail.ReadWrite), so the
@@ -207,6 +207,40 @@ export function mailMessages(thread: any[], myMail: string, files: Map<string, s
   return messages.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
+// --- search -----------------------------------------------------------------------------------------------------------
+
+export interface MailHit {
+  id: string;
+  conversationId: string;
+  subject: string;
+  from: string;
+  me: boolean;
+  at: string;
+  preview: string;
+  link: string;
+}
+
+/** The words as one phrase of Graph's search: inside its quotes a backslash and a quote are escaped, so no word becomes syntax. */
+export function searchPhrase(q: string): string {
+  return `"${q.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** Search results as hits: previews only, a draft left out, his own mail marked. */
+export function toMailHits(messages: any[], myMail: string): MailHit[] {
+  return messages
+    .filter((m) => typeof m?.id === "string" && m.id && !m.isDraft)
+    .map((m) => ({
+      id: m.id,
+      conversationId: m.conversationId || "",
+      subject: cut(String(m.subject || "(no subject)"), PREVIEW_CHARS),
+      from: mailFrom(m),
+      me: Boolean(myMail) && String(m.from?.emailAddress?.address || "").toLowerCase() === myMail,
+      at: m.receivedDateTime || m.sentDateTime || "",
+      preview: cut(String(m.bodyPreview || "").replace(/\s+/g, " ").trim(), 300),
+      link: typeof m.webLink === "string" ? m.webLink : "",
+    }));
+}
+
 // --- the reader -----------------------------------------------------------------------------------------------------
 
 export interface ReaderDeps {
@@ -303,5 +337,18 @@ export function createReader(deps: ReaderDeps) {
     };
   }
 
-  return { listThreads, readMailThread };
+  /** Mails Graph's own search finds (any folder), the newest `top` it gives. Graph takes no sort with a search. */
+  async function searchMail(q: string, top = 25): Promise<{ items: MailHit[]; more: boolean }> {
+    const [me, data] = await Promise.all([
+      myMail(),
+      graphGet("/me/messages", {
+        $search: searchPhrase(q),
+        $top: String(Math.min(top, 50)),
+        $select: "id,conversationId,subject,from,receivedDateTime,sentDateTime,bodyPreview,isDraft,webLink",
+      }),
+    ]);
+    return { items: toMailHits(data.value || [], me), more: typeof data["@odata.nextLink"] === "string" };
+  }
+
+  return { listThreads, readMailThread, searchMail };
 }

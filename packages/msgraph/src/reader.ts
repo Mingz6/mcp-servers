@@ -1,6 +1,9 @@
 // Read-only shapes for a message list outside Teams and Outlook (brain scripts/hq-messages.py runs
-// `cli.js threads | chat | mail-thread` for the Ming HQ panel). Nothing here writes: no mark-read, no send,
-// no draft. What leaves this file is plain text cut to a size; HTML and attachment bytes never do.
+// `cli.js threads | chat | mail-thread | search-chats | search-mail` for the Ming HQ panel). Nothing here writes: no
+// mark-read, no send, no draft. What leaves this file is plain text cut to a size; HTML and attachment bytes never do.
+//
+// The token these commands use can also send mail and post to chats, so the limit is in the code: cli.ts puts every
+// fetch of a read command behind getOnly, which refuses any method but GET, a body, and any host but Graph.
 import { graphFetch as graphFetchOnce } from "./teams-graph.js";
 
 const PREVIEW_CHARS = 200;
@@ -27,6 +30,45 @@ export async function withRetry<T>(run: () => Promise<T>, waitMs = RETRY_MS): Pr
 }
 
 const graphFetch: typeof graphFetchOnce = (path, params, extraHeaders) => withRetry(() => graphFetchOnce(path, params, extraHeaders));
+
+/** How this file reads Graph; a test hands in a made-up one. */
+export type Get = (path: string, params?: Record<string, string>, extraHeaders?: Record<string, string>) => Promise<any>;
+
+const GRAPH_HOST = "graph.microsoft.com";
+
+/**
+ * A fetch that only reads: GET to Graph over TLS with no body. Anything else is refused before it is sent, so a later
+ * edit that adds a write to a read command fails its first run instead of sending.
+ */
+export function getOnly(fetchImpl: typeof fetch): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = input instanceof Request ? input : null;
+    const method = String(init?.method ?? request?.method ?? "GET").toUpperCase();
+    const url = new URL(request ? request.url : String(input));
+    if (method !== "GET") throw new Error(`read-only: ${method} refused`);
+    if ((init?.body ?? null) !== null || request?.body) throw new Error("read-only: a request with a body refused");
+    if (url.protocol !== "https:" || url.hostname !== GRAPH_HOST) throw new Error("read-only: only Graph is read");
+    return fetchImpl(input, init);
+  }) as typeof fetch;
+}
+
+/** fn over every item, at most `limit` at once; each result in its item's place, a failure as its own. */
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      try {
+        results[i] = { status: "fulfilled", value: await fn(items[i]) };
+      } catch (reason) {
+        results[i] = { status: "rejected", reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
 
 const ENTITIES: Record<string, string> = { nbsp: " ", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
 
@@ -158,13 +200,13 @@ export function toReaderMessage(msg: any, myId: string): ReaderMessage | null {
   };
 }
 
-async function myself(): Promise<{ id: string; name: string; mail: string }> {
-  const me = await graphFetch("/me", { $select: "id,displayName,mail,userPrincipalName" });
+async function myself(get: Get = graphFetch): Promise<{ id: string; name: string; mail: string }> {
+  const me = await get("/me", { $select: "id,displayName,mail,userPrincipalName" });
   return { id: me.id || "", name: me.displayName || "", mail: String(me.mail || me.userPrincipalName || "").toLowerCase() };
 }
 
-async function listChats(top: number, myId: string): Promise<ReaderChat[]> {
-  const data = await graphFetch("/me/chats", {
+async function listChats(top: number, myId: string, get: Get = graphFetch): Promise<ReaderChat[]> {
+  const data = await get("/me/chats", {
     $top: String(Math.min(top, 50)),
     $expand: "members,lastMessagePreview",
     $orderby: "lastMessagePreview/createdDateTime desc",
@@ -182,6 +224,68 @@ export async function readChat(chatId: string, top = 40): Promise<ReaderMessage[
     }),
   ]);
   return (data.value || []).map((msg: any) => toReaderMessage(msg, me.id)).filter(Boolean).reverse();
+}
+
+/** A message's time as a search hit gives it: an ISO time with a zone, nothing Date.parse would guess at. */
+const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * One chat opened at a message (its time, `at`): the newest `top` when the message is among them, else the `top` up
+ * to and with it. Graph pages a chat newest first only (a later-than filter with that order is refused), so an older
+ * message ends its page; `older` says the page does not reach the newest.
+ */
+export async function readChatAround(chatId: string, at: string, top = 50, get: Get = graphFetch): Promise<{ messages: ReaderMessage[]; older: boolean }> {
+  const hit = AT.test(at) ? Date.parse(at) : NaN;
+  if (!Number.isFinite(hit)) throw new Error("bad --at");
+  const path = `/me/chats/${encodeURIComponent(chatId)}/messages`;
+  const page = { $top: String(Math.min(top, 50)), $orderby: "createdDateTime desc" };
+  const [me, newest] = await Promise.all([myself(get), get(path, page)]);
+  const shown = (list: any[]) => list.map((m) => toReaderMessage(m, me.id)).filter((m): m is ReaderMessage => m !== null).reverse();
+  const value: any[] = newest.value || [];
+  const oldest = Date.parse(value[value.length - 1]?.createdDateTime ?? "");
+  if (value.length < Number(page.$top) || !(oldest > hit)) return { messages: shown(value), older: false };
+  const data = await get(path, { ...page, $filter: `createdDateTime lt ${new Date(hit + 1).toISOString()}` });
+  return { messages: shown(data.value || []), older: true };
+}
+
+export interface ChatHit {
+  chat: ReaderChat;
+  message: ReaderMessage;
+}
+
+/** Chats read at once by a search: enough to finish in a few seconds, few enough that Graph rarely says 429. */
+export const SEARCH_AT_ONCE = 8;
+
+/**
+ * The words in the newest `per` messages of the newest `chats` chats, as plain text in any case, newest first.
+ * Graph's own chat search is closed to this app (403), so this reads and matches here. A chat that cannot be read is
+ * counted in `failed`; when none can, that is the error.
+ */
+export async function searchChats(q: string, opts: { chats?: number; per?: number; max?: number } = {}, get: Get = graphFetch):
+    Promise<{ hits: ChatHit[]; chats: number; failed: number; more: boolean }> {
+  const needle = q.toLowerCase();
+  const max = opts.max ?? 20;
+  const me = await myself(get);
+  const chats = await listChats(opts.chats ?? 40, me.id, get);
+  const reads = await mapLimit(chats, SEARCH_AT_ONCE, (c) =>
+    get(`/me/chats/${encodeURIComponent(c.id)}/messages`, { $top: String(Math.min(opts.per ?? 50, 50)), $orderby: "createdDateTime desc" }));
+  const hits: ChatHit[] = [];
+  let failed = 0;
+  let firstError: unknown;
+  reads.forEach((read, i) => {
+    if (read.status === "rejected") {
+      failed += 1;
+      firstError ??= read.reason;
+      return;
+    }
+    for (const raw of read.value?.value || []) {
+      const message = toReaderMessage(raw, me.id);
+      if (message && !message.system && message.text.toLowerCase().includes(needle)) hits.push({ chat: chats[i], message });
+    }
+  });
+  if (chats.length && failed === chats.length) throw firstError;
+  hits.sort((a, b) => Date.parse(b.message.at) - Date.parse(a.message.at));
+  return { hits: hits.slice(0, max), chats: chats.length, failed, more: hits.length > max };
 }
 
 // --- Outlook -------------------------------------------------------------------------------------------------
@@ -313,4 +417,47 @@ export function mailMessages(thread: any[], myMail: string): ReaderMessage[] {
     messages.push(row);
   }
   return messages.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+// --- search ---------------------------------------------------------------------------------------------------------
+
+export interface MailHit {
+  id: string;
+  conversationId: string;
+  subject: string;
+  from: string;
+  me: boolean;
+  at: string;
+  preview: string;
+  link: string;
+}
+
+/** The words as one phrase of Graph's search: inside its quotes a backslash and a quote are escaped, so no word becomes syntax. */
+export function searchPhrase(q: string): string {
+  return `"${q.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** Mails Graph's own search finds (any folder), newest `top`, previews only, drafts left out. */
+export async function searchMail(q: string, top = 25, get: Get = graphFetch): Promise<{ items: MailHit[]; more: boolean }> {
+  const [me, data] = await Promise.all([
+    myself(get),
+    get("/me/messages", {
+      $search: searchPhrase(q),
+      $top: String(Math.min(top, 50)),
+      $select: "id,conversationId,subject,from,receivedDateTime,sentDateTime,bodyPreview,isDraft,webLink",
+    }),
+  ]);
+  const items: MailHit[] = (data.value || [])
+    .filter((m: any) => typeof m?.id === "string" && m.id && !m.isDraft)
+    .map((m: any) => ({
+      id: m.id,
+      conversationId: m.conversationId || "",
+      subject: cut(String(m.subject || "(no subject)"), PREVIEW_CHARS),
+      from: mailFrom(m),
+      me: Boolean(me.mail) && String(m.from?.emailAddress?.address || "").toLowerCase() === me.mail,
+      at: m.receivedDateTime || m.sentDateTime || "",
+      preview: cut(String(m.bodyPreview || "").replace(/\s+/g, " ").trim(), 300),
+      link: typeof m.webLink === "string" ? m.webLink : "",
+    }));
+  return { items, more: typeof data["@odata.nextLink"] === "string" };
 }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createReader, cut, fileNames, mailMessages, readOnlyFetch, toMailMessage, toReaderMails, withRetry, type Fetch } from "./reader.js";
+import { createReader, cut, fileNames, mailMessages, readOnlyFetch, searchPhrase, toMailMessage, toReaderMails, withRetry, type Fetch } from "./reader.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GRAPH = "https://graph.microsoft.com/v1.0";
@@ -126,6 +126,26 @@ test("mail-thread reads the conversation and the file names with GETs only, his 
     ["name,isInline,contentType", "name,isInline,contentType"], "names only: never contentBytes, and none for a draft");
 });
 
+test("search-mail is one GET of Graph's own search for the words as one phrase: previews only, drafts left out, his own marked", async () => {
+  assert.equal(searchPhrase('say "hi" \\ now'), '"say \\"hi\\" \\\\ now"');
+  const { fetch, calls } = fakeGraph((u) => u.pathname === "/v1.0/me" ? { body: { userPrincipalName: "Me@Example.test" } }
+    : { body: { value: [mail("m1", "c1", "2026-12-04T10:00:00Z"), mail("m2", "c2", "2026-12-04T09:00:00Z", { isDraft: true }),
+      mail("m3", "c3", "2026-12-04T08:00:00Z", { from: { emailAddress: { name: "Me", address: "me@example.test" } } }), { id: "" }],
+      "@odata.nextLink": `${GRAPH}/me/messages?$skip=25` } });
+  const reader = createReader({ fetch, token: async () => "tok", retryMs: 1 });
+  const found = await reader.searchMail('say "hi" \\ now', 25);
+  assert.deepEqual(found.items.map((m) => [m.id, m.me, m.preview, m.conversationId, m.subject]), [["m1", false, "a b", "c1", "s-m1"], ["m3", true, "a b", "c3", "s-m3"]]);
+  assert.equal(found.more, true);
+  const call = calls.find((c) => c.url.pathname === "/v1.0/me/messages")!;
+  assert.equal(call.url.searchParams.get("$search"), '"say \\"hi\\" \\\\ now"');
+  assert.equal(call.url.searchParams.get("$top"), "25");
+  assert.equal(call.url.searchParams.get("$orderby"), null, "Graph refuses a sort with $search");
+  assert.doesNotMatch(call.url.searchParams.get("$select")!, /(^|,)(body|uniqueBody)(,|$)/, "previews, not bodies");
+  assert.ok(calls.every((c) => c.method === "GET" && c.body === undefined));
+  await reader.searchMail("lunch", 500);
+  assert.equal(calls.filter((c) => c.url.pathname === "/v1.0/me/messages").at(-1)!.url.searchParams.get("$top"), "50", "never more than 50");
+});
+
 test("a conversation filter Graph refuses falls back, and last the one mail alone", async () => {
   const one = mail("m1", "c", "2026-12-04T10:00:00Z", { body: { contentType: "text", content: "whole" } });
   const { fetch, calls } = fakeGraph((u) => {
@@ -179,7 +199,12 @@ test("the read commands: a lapsed sign-in exits 3 with signIn, so the panel can 
   const cache = mkdtempSync(join(tmpdir(), "outlook-cli-"));
   const env = { PATH: process.env.PATH ?? "", HOME: cache, OUTLOOK_MCP_CLIENT_ID: "00000000-0000-0000-0000-000000000000", OUTLOOK_MCP_TENANT_ID: "consumers", OUTLOOK_MCP_CACHE_DIR: cache };
   const run = (...args: string[]) => spawnSync(process.execPath, [join(here, "cli.js"), ...args], { encoding: "utf8", env, timeout: 15_000 });
-  for (const args of [["threads"], ["mail-thread", "--message-id", "AAMkAGI2TG93AAA="]]) {
+  for (const q of ["a", "x".repeat(81), "a\u0007b", "a\nb"]) {
+    const r = run("search-mail", "--q", q);
+    assert.equal(r.status, 1, JSON.stringify(q));
+    assert.match(r.stdout, /bad --q/);
+  }
+  for (const args of [["threads"], ["mail-thread", "--message-id", "AAMkAGI2TG93AAA="], ["search-mail", "--q", "--prev"]]) {
     const r = run(...args);
     assert.equal(r.status, 3, `${args[0]}: ${r.stdout} ${r.stderr}`);
     const out = JSON.parse(r.stdout.trim().split("\n").pop()!);

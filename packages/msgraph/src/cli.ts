@@ -8,11 +8,15 @@
 //   cli.js mail-info --message-id ID
 //
 // Read-only, for a message list outside Teams and Outlook (brain scripts/hq-messages.py, src/reader.ts).
-// They mark nothing read and take no stdin:
+// They mark nothing read, take no stdin, and every fetch they make goes through reader.ts's getOnly:
 //
 //   cli.js threads [--chats N] [--mails N]     the chat list and the inbox, one row per conversation
-//   cli.js chat --chat ID [--top N]            the newest messages of one chat, oldest first
+//   cli.js chat --chat ID [--top N] [--at T]   the newest messages of one chat, oldest first; with --at (a message's
+//                                              time) the page that holds that message
 //   cli.js mail-thread --message-id ID         the conversation one mail belongs to
+//   cli.js search-chats --q Q [--chats N] [--per N] [--max N]
+//                                              Q in the newest N messages of the newest N chats, newest first
+//   cli.js search-mail --q Q [--top N]         Outlook's own search for Q, previews only
 
 process.env.MSGRAPH_MCP_CLIENT_ID ||= process.env.TEAMS_MCP_CLIENT_ID;
 process.env.MSGRAPH_MCP_TENANT_ID ||= process.env.TEAMS_MCP_TENANT_ID;
@@ -20,6 +24,9 @@ process.env.MSGRAPH_MCP_SILENT_ONLY = "1";
 
 const BOOLEAN_FLAGS = new Set(["sender-only", "draft"]);
 const READ_LIMIT_MS = 20_000;
+const READS = new Set(["threads", "chat", "mail-thread", "search-chats", "search-mail"]);
+// A search query as the panel sends it: 2 to 80 characters, no control character.
+const QUERY = /^[^\u0000-\u001f\u007f]{2,80}$/u;
 
 function out(result: Record<string, unknown>, code: number): never {
   console.log(JSON.stringify(result));
@@ -60,14 +67,21 @@ async function main(): Promise<void> {
     return Number.isInteger(n) && n > 0 ? Math.min(n, max) : out({ ok: false, error: `bad --${key}` }, 1);
   };
 
-  if (cmd === "threads" || cmd === "chat" || cmd === "mail-thread") {
+  if (READS.has(cmd)) {
     // A read is asked for again in a minute or two, so one that hangs is given up here. Without this a caller that
     // was itself killed left this process waiting on Graph for hours, one more for each later read.
     setTimeout(() => out({ ok: false, error: `no answer from Graph in ${READ_LIMIT_MS / 1000} s` }, 1), READ_LIMIT_MS).unref();
     const reader = await import("./reader.js");
+    // The token can send; these commands must not. The sign-in itself does not use fetch (MSAL has its own client).
+    globalThis.fetch = reader.getOnly(globalThis.fetch);
+    const query = () => (QUERY.test(need("q")) ? need("q") : out({ ok: false, error: "bad --q" }, 1));
+    const at = one("at");
     const read =
       cmd === "threads" ? await reader.listThreads(count("chats", 30, 50), count("mails", 40, 100))
+      : cmd === "chat" && at ? await reader.readChatAround(need("chat"), at, count("top", 50, 50))
       : cmd === "chat" ? { messages: await reader.readChat(need("chat"), count("top", 40, 50)) }
+      : cmd === "search-chats" ? await reader.searchChats(query(), { chats: count("chats", 40, 50), per: count("per", 50, 50), max: count("max", 20, 50) })
+      : cmd === "search-mail" ? await reader.searchMail(query(), count("top", 25, 50))
       : await reader.readMailThread(need("message-id"));
     // A conversation can be over 64 KB, more than a pipe takes at once: exit only after the whole line is written
     // (out() exits at once, which cut a long mail thread off mid-string).
@@ -113,7 +127,7 @@ async function main(): Promise<void> {
       out({ ok: true, ...(await outlook.getMessageRef(need("message-id"))) }, 0);
     }
     default:
-      out({ ok: false, error: `unknown command '${cmd}' (teams | mail | reply | mail-info | threads | chat | mail-thread)` }, 1);
+      out({ ok: false, error: `unknown command '${cmd}' (teams | mail | reply | mail-info | threads | chat | mail-thread | search-chats | search-mail)` }, 1);
   }
 }
 
