@@ -1,16 +1,24 @@
 // Read-only shapes for a message list outside Teams and Outlook (brain scripts/hq-messages.py runs
-// `cli.js threads | chat | mail-thread | search-chats | search-mail` for the Ming HQ panel). Nothing here writes: no
-// mark-read, no send, no draft. What leaves this file is plain text cut to a size; HTML and attachment bytes never do.
+// `cli.js threads | chat | mail-thread | search-chats | search-mail | media` for the Ming HQ panel). Nothing here
+// writes: no mark-read, no send, no draft. What leaves this file is plain text cut to a size and attachment names;
+// HTML never does, and an image's bytes only through `media`, one image the panel asked for, checked first.
 //
 // The token these commands use can also send mail and post to chats, so the limit is in the code: cli.ts puts every
 // fetch of a read command behind getOnly, which refuses any method but GET, a body, and any host but Graph.
+import { getAccessToken } from "./auth.js";
 import { graphFetch as graphFetchOnce } from "./teams-graph.js";
 
 const PREVIEW_CHARS = 200;
 const MESSAGE_CHARS = 4000;
 const MAIL_CHARS = 12000;
 const MAIL_THREAD_TOP = 25;
+const NAME_CHARS = 120;
+const FILES_MAX = 20;
+// Attachment lists cost one Graph call per mail: the newest few mails with files get them, the rest a line.
+const FILE_LOOKUPS = 8;
+const IN_OUTLOOK = "附件在 Outlook 里看";
 const IMAGE = "[图片]";
+const IMAGE_NAME = "图片";
 const DELETED = "[已删除]";
 const NO_TEXT = "[没有正文]";
 const RETRY_MS = 3000;
@@ -170,23 +178,66 @@ export function toReaderChat(chat: any, myId: string): ReaderChat | null {
   };
 }
 
+/**
+ * A file or picture of a message. `ref` is set only for an image `media` can fetch: for a Teams picture
+ * "{message id}.{hosted content id}", for a mail's "{mail id}.{attachment id}". Neither id has a dot in it.
+ */
+export interface ReaderAttachment {
+  name: string;
+  kind: "image" | "video" | "audio" | "file";
+  size: number;
+  ref: string;
+}
+
 export interface ReaderMessage {
   id: string;
   from: string;
   me: boolean;
   at: string;
   text: string;
-  attachments: string[];
+  /** A string where only a line can be said ("附件在 Outlook 里看": the attachments were not looked up). */
+  attachments: (ReaderAttachment | string)[];
   system: boolean;
+}
+
+// The ids a ref is made of, as hq-messages.py and the panel check them again: no dot, no slash at the start, no dash
+// at the start (so never an option), one path segment once encoded.
+const TEAMS_MESSAGE_ID = /^\d{6,24}$/;
+const PART_ID = /^[A-Za-z0-9][A-Za-z0-9_+/=-]{0,1199}$/;
+const MAIL_ID = /^[A-Za-z0-9][A-Za-z0-9_+/=-]{19,599}$/;
+const ATTACHMENT_ID = /^[A-Za-z0-9][A-Za-z0-9_+/=-]{0,799}$/;
+const EXTENSIONS: [RegExp, ReaderAttachment["kind"]][] = [
+  [/\.(jpe?g|png|gif|webp|heic|heif)$/i, "image"],
+  [/\.(mov|mp4|m4v|avi|webm)$/i, "video"],
+  [/\.(m4a|mp3|wav|aac|caf|amr|ogg)$/i, "audio"],
+];
+
+/** What a file is, by its type and else its name. An SVG is a file: it can carry a script, and the page never shows one. */
+export function kindOf(contentType: unknown, name: unknown): ReaderAttachment["kind"] {
+  const type = String(contentType || "").toLowerCase();
+  if (type.includes("svg") || /\.svgz?$/i.test(String(name || ""))) return "file";
+  for (const kind of ["image", "video", "audio"] as const) if (type.startsWith(`${kind}/`)) return kind;
+  return EXTENSIONS.find(([ext]) => ext.test(String(name || "")))?.[1] ?? "file";
+}
+
+/** The pictures a Teams message carries itself (hosted contents), by id, each once. A picture from anywhere else is not one. */
+export function hostedContentIds(html: string): string[] {
+  const ids = [...html.matchAll(/https:\/\/graph\.microsoft\.com\/v1\.0\/chats\/[^"'\s<>/]+\/messages\/\d+\/hostedContents\/([^"'\s<>/]+)\/\$value/g)].map((m) => m[1]);
+  return [...new Set(ids)].filter((id) => PART_ID.test(id));
 }
 
 /** One message of a chat as text, or null when there is nothing to show (an empty system row). */
 export function toReaderMessage(msg: any, myId: string): ReaderMessage | null {
   if (!msg?.id || !msg.createdDateTime) return null;
   const system = msg.messageType !== "message";
-  const attachments: string[] = (msg.attachments || [])
+  const html = typeof msg.body?.content === "string" && String(msg.body?.contentType).toLowerCase() === "html" ? msg.body.content : "";
+  const pictures: ReaderAttachment[] = msg.deletedDateTime || !TEAMS_MESSAGE_ID.test(String(msg.id)) ? []
+    : hostedContentIds(html).map((id) => ({ name: IMAGE_NAME, kind: "image", size: 0, ref: `${msg.id}.${id}` }));
+  // A file sent in a chat is a link to SharePoint: its name only, opened in Teams.
+  const files: ReaderAttachment[] = (msg.attachments || [])
     .filter((a: any) => a?.contentType !== "messageReference" && typeof a?.name === "string" && a.name)
-    .map((a: any) => cut(a.name, 120));
+    .map((a: any) => ({ name: cut(a.name, NAME_CHARS), kind: kindOf("", a.name), size: 0, ref: "" }));
+  const attachments = [...pictures, ...files].slice(0, FILES_MAX);
   const text = msg.deletedDateTime ? DELETED : system ? eventText(msg.eventDetail) : bodyText(msg.body);
   if (!text && !attachments.length) return null;
   return {
@@ -355,8 +406,29 @@ export async function listThreads(chatsTop = 30, mailsTop = 40): Promise<{ me: s
   return { me: me.name, teams: listed(chats), outlook: listed(mails) };
 }
 
+/**
+ * A mail's attachments as Graph lists them, inline pictures too (a mail's own pictures are attachments). Only a
+ * file attachment can be fetched as bytes, so only that kind of image gets a ref.
+ */
+export function mailAttachments(mailId: string, list: any[]): ReaderAttachment[] {
+  return list
+    .filter((a) => a && typeof a.name === "string" && a.name.trim())
+    .map((a): ReaderAttachment => {
+      const kind = kindOf(a.contentType, a.name);
+      const file = (a["@odata.type"] ?? "#microsoft.graph.fileAttachment") === "#microsoft.graph.fileAttachment";
+      // A phone's HEIC photo is an image the page cannot show (media takes PNG, JPEG, GIF, WebP): a name, no button.
+      const shown = !/hei[cf]/i.test(`${a.contentType || ""} ${a.name}`);
+      const ref = kind === "image" && file && shown && MAIL_ID.test(mailId) && typeof a.id === "string" && ATTACHMENT_ID.test(a.id) ? `${mailId}.${a.id}` : "";
+      return { name: cut(a.name.trim(), NAME_CHARS), kind, size: Number.isInteger(a.size) && a.size > 0 ? a.size : 0, ref };
+    })
+    .slice(0, FILES_MAX);
+}
+
+// In a body read as text, a picture the mail carries is "[cid:image001.png@01DA…]": Graph's hasAttachments leaves those out.
+const INLINE_PICTURE = /\[cid:[^\]\s]{1,200}\]/;
+
 /** One mail as a message of its conversation: only what this mail added (Graph's uniqueBody), as text. */
-export function toMailMessage(msg: any, myMail: string): ReaderMessage | null {
+export function toMailMessage(msg: any, myMail: string, files?: ReaderAttachment[]): ReaderMessage | null {
   if (!msg?.id || msg.isDraft) return null;
   const text = bodyText(msg.uniqueBody) || bodyText(msg.body) || String(msg.bodyPreview || "").trim() || NO_TEXT;
   return {
@@ -365,20 +437,39 @@ export function toMailMessage(msg: any, myMail: string): ReaderMessage | null {
     me: Boolean(myMail) && String(msg.from?.emailAddress?.address || "").toLowerCase() === myMail,
     at: msg.receivedDateTime || msg.sentDateTime || "",
     text: cut(text, MAIL_CHARS),
-    attachments: msg.hasAttachments ? ["附件在 Outlook 里看"] : [],
+    attachments: files ?? (msg.hasAttachments ? [IN_OUTLOOK] : []),
     system: false,
   };
 }
 
+/** The attachments of the newest mails that have files or pictures. A lookup that fails leaves that mail's line. */
+async function attachmentsOf(thread: any[], get: Get): Promise<Map<string, ReaderAttachment[]>> {
+  const found = new Map<string, ReaderAttachment[]>();
+  const withFiles = thread
+    .filter((m) => m?.id && !m.isDraft && (m.hasAttachments || INLINE_PICTURE.test(bodyText(m.uniqueBody) || bodyText(m.body))))
+    .sort((a, b) => Date.parse(b.receivedDateTime || "") - Date.parse(a.receivedDateTime || ""))
+    .slice(0, FILE_LOOKUPS);
+  // One at a time: Outlook takes 4 requests at once per mailbox, and the Mini's readers share it.
+  for (const m of withFiles) {
+    try {
+      const data = await get(`/me/messages/${encodeURIComponent(m.id)}/attachments`, { $select: "id,name,contentType,size,isInline" });
+      found.set(m.id, mailAttachments(m.id, data.value || []));
+    } catch {
+      // The mail keeps "附件在 Outlook 里看".
+    }
+  }
+  return found;
+}
+
 /**
- * The conversation one mail belongs to, oldest first, his own replies included. When Graph refuses the
- * conversation filter, the one mail alone, whole.
+ * The conversation one mail belongs to, oldest first, his own replies included, with the attachments of its newest
+ * mails. When Graph refuses the conversation filter, the one mail alone, whole.
  */
-export async function readMailThread(messageId: string): Promise<{ subject: string; link: string; messages: ReaderMessage[] }> {
+export async function readMailThread(messageId: string, get: Get = graphFetch): Promise<{ subject: string; link: string; messages: ReaderMessage[] }> {
   const text = { Prefer: 'outlook.body-content-type="text"' };
   const [me, mail] = await Promise.all([
-    myself(),
-    graphFetch(`/me/messages/${encodeURIComponent(messageId)}`, {
+    myself(get),
+    get(`/me/messages/${encodeURIComponent(messageId)}`, {
       $select: "id,conversationId,subject,from,receivedDateTime,sentDateTime,body,bodyPreview,hasAttachments,isDraft,webLink",
     }, text),
   ]);
@@ -394,7 +485,7 @@ export async function readMailThread(messageId: string): Promise<{ subject: stri
     ];
     for (const query of tries) {
       try {
-        const data = await graphFetch("/me/messages", { ...query, $select: select, $top: String(MAIL_THREAD_TOP) }, text);
+        const data = await get("/me/messages", { ...query, $select: select, $top: String(MAIL_THREAD_TOP) }, text);
         if ((data.value || []).length) thread = data.value;
         break;
       } catch {
@@ -402,15 +493,19 @@ export async function readMailThread(messageId: string): Promise<{ subject: stri
       }
     }
   }
-  return { subject: String(mail.subject || "(no subject)"), link: typeof mail.webLink === "string" ? mail.webLink : "", messages: mailMessages(thread, me.mail) };
+  return {
+    subject: String(mail.subject || "(no subject)"),
+    link: typeof mail.webLink === "string" ? mail.webLink : "",
+    messages: mailMessages(thread, me.mail, await attachmentsOf(thread, get)),
+  };
 }
 
 /** A conversation's mails oldest first. A mail he sent to himself sits in two folders: shown once. */
-export function mailMessages(thread: any[], myMail: string): ReaderMessage[] {
+export function mailMessages(thread: any[], myMail: string, files: Map<string, ReaderAttachment[]> = new Map()): ReaderMessage[] {
   const seen = new Set<string>();
   const messages: ReaderMessage[] = [];
   for (const msg of thread) {
-    const row = toMailMessage(msg, myMail);
+    const row = toMailMessage(msg, myMail, files.get(msg?.id));
     const key = msg?.internetMessageId || msg?.id;
     if (!row || seen.has(key)) continue;
     seen.add(key);
@@ -461,3 +556,79 @@ export async function searchMail(q: string, top = 25, get: Get = graphFetch): Pr
     }));
   return { items, more: typeof data["@odata.nextLink"] === "string" };
 }
+
+// --- one image, for the conversation page ---------------------------------------------------------------------------
+
+export const MEDIA_MAX = 15 * 1024 * 1024;
+
+/** A refusal of the image itself (too big, not an image): said as it is, never tried again. */
+export class MediaRefused extends Error {}
+
+/**
+ * The image types the page shows, by their first bytes, whatever Graph's header says (it has said PNG for WebP).
+ * SVG is refused (a script can ride in it), and so is anything else: BMP, HEIC, a page.
+ */
+export function imageType(data: Uint8Array): string | null {
+  const b = Buffer.from(data.buffer, data.byteOffset, Math.min(data.byteLength, 16));
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 6 && /^GIF8[79]a$/.test(b.subarray(0, 6).toString("latin1"))) return "image/gif";
+  if (b.length >= 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  return null;
+}
+
+/** A GET whose answer is bytes; a test hands in a made-up one. */
+export type GetBytes = (path: string) => Promise<Response>;
+
+const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
+
+// The global fetch at call time: cli.ts has put getOnly in front of it by then.
+const graphBytes: GetBytes = async (path) => fetch(`${GRAPH_BASE}${path}`, { headers: { Authorization: `Bearer ${await getAccessToken()}` } });
+
+/** The body, read no further than `max` bytes: a stated size over it is refused before a byte is read. */
+async function cappedBody(response: Response, max: number): Promise<Buffer> {
+  const stated = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(stated) && stated > max) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new MediaRefused("too big");
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  const reader = response.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new MediaRefused("too big");
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
+/** One image's bytes and its type, or MediaRefused. */
+export async function readMedia(path: string, get: GetBytes = graphBytes): Promise<{ mime: string; data: Buffer }> {
+  const response = await withRetry(async () => {
+    const r = await get(path);
+    if (!r.ok) throw new Error(`Graph API ${r.status}: ${cut(await r.text(), 300)}`);
+    return r;
+  });
+  const data = await cappedBody(response, MEDIA_MAX);
+  const mime = imageType(data);
+  if (!mime) throw new MediaRefused("not an image");
+  return { mime, data };
+}
+
+const segment = (id: string) => encodeURIComponent(id);
+
+/** A picture a Teams message carries. */
+export const hostedContentPath = (chatId: string, messageId: string, contentId: string) =>
+  `/chats/${segment(chatId)}/messages/${segment(messageId)}/hostedContents/${segment(contentId)}/$value`;
+
+/** A file attached to a mail, or one of its inline pictures. */
+export const attachmentPath = (messageId: string, attachmentId: string) => `/me/messages/${segment(messageId)}/attachments/${segment(attachmentId)}/$value`;
+
+/** The ids `media` takes, as the reader made them. */
+export const MEDIA_IDS = { teamsMessage: TEAMS_MESSAGE_ID, content: PART_ID, mail: MAIL_ID, attachment: ATTACHMENT_ID };

@@ -17,6 +17,13 @@
 //   cli.js search-chats --q Q [--chats N] [--per N] [--max N]
 //                                              Q in the newest N messages of the newest N chats, newest first
 //   cli.js search-mail --q Q [--top N]         Outlook's own search for Q, previews only
+//   cli.js media --chat ID --message M --content C --out FILE    one picture of a Teams message
+//   cli.js media --message M --attachment A --out FILE           one image attached to a mail (inline ones too)
+//                                              written to FILE (a new file, only he can read it) when its first bytes
+//                                              say PNG, JPEG, GIF or WebP and it is at most 15 MB; prints {mime, bytes}
+
+import { writeFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 
 process.env.MSGRAPH_MCP_CLIENT_ID ||= process.env.TEAMS_MCP_CLIENT_ID;
 process.env.MSGRAPH_MCP_TENANT_ID ||= process.env.TEAMS_MCP_TENANT_ID;
@@ -24,7 +31,7 @@ process.env.MSGRAPH_MCP_SILENT_ONLY = "1";
 
 const BOOLEAN_FLAGS = new Set(["sender-only", "draft"]);
 const READ_LIMIT_MS = 20_000;
-const READS = new Set(["threads", "chat", "mail-thread", "search-chats", "search-mail"]);
+const READS = new Set(["threads", "chat", "mail-thread", "search-chats", "search-mail", "media"]);
 // A search query as the panel sends it: 2 to 80 characters, no control character.
 const QUERY = /^[^\u0000-\u001f\u007f]{2,80}$/u;
 
@@ -76,6 +83,24 @@ async function main(): Promise<void> {
     globalThis.fetch = reader.getOnly(globalThis.fetch);
     const query = () => (QUERY.test(need("q")) ? need("q") : out({ ok: false, error: "bad --q" }, 1));
     const at = one("at");
+    if (cmd === "media") {
+      // Every id is checked before the sign-in is looked at, so a bad one never costs a token.
+      const id = (key: string, shape: RegExp) => (shape.test(need(key)) ? need(key) : out({ ok: false, error: `bad --${key}` }, 1));
+      const file = isAbsolute(need("out")) ? need("out") : out({ ok: false, error: "--out must be an absolute path" }, 1);
+      const S = reader.MEDIA_IDS;
+      const path = one("chat") !== undefined
+        ? reader.hostedContentPath(need("chat"), id("message", S.teamsMessage), id("content", S.content))
+        : reader.attachmentPath(id("message", S.mail), id("attachment", S.attachment));
+      try {
+        const { mime, data } = await reader.readMedia(path);
+        // A new file only ("wx": never through a link someone left at that name), readable by him alone.
+        writeFileSync(file, data, { flag: "wx", mode: 0o600 });
+        out({ ok: true, mime, bytes: data.length }, 0);
+      } catch (err) {
+        if (err instanceof reader.MediaRefused) out({ ok: false, error: err.message, refused: true }, 1);
+        throw err;
+      }
+    }
     const read =
       cmd === "threads" ? await reader.listThreads(count("chats", 30, 50), count("mails", 40, 100))
       : cmd === "chat" && at ? await reader.readChatAround(need("chat"), at, count("top", 50, 50))
@@ -127,7 +152,7 @@ async function main(): Promise<void> {
       out({ ok: true, ...(await outlook.getMessageRef(need("message-id"))) }, 0);
     }
     default:
-      out({ ok: false, error: `unknown command '${cmd}' (teams | mail | reply | mail-info | threads | chat | mail-thread | search-chats | search-mail)` }, 1);
+      out({ ok: false, error: `unknown command '${cmd}' (teams | mail | reply | mail-info | threads | chat | mail-thread | search-chats | search-mail | media)` }, 1);
   }
 }
 

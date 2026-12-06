@@ -12,9 +12,15 @@
 //   cli.js threads [--mails N]          the inbox, one row per conversation (the newest 40, from N mails, 80 usual)
 //   cli.js mail-thread --message-id ID  the conversation one mail belongs to, oldest first, with file names
 //   cli.js search-mail --q Q [--top N]  Outlook's own search for Q (2 to 80 characters), previews only
+//   cli.js media --message M --attachment A --out FILE
+//                                       one image attached to a mail (inline ones too), written to FILE (a new file,
+//                                       only he can read it) when its first bytes say PNG, JPEG, GIF or WebP and it is
+//                                       at most 15 MB; prints {mime, bytes}
 //
 // Exit 3 with "signIn": true when the sign-in has lapsed (cli.sh login signs in again), 1 for any other failure.
 
+import { writeFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { readAttachments } from "./attachments.js";
 import { emit } from "./emit.js";
 
@@ -60,7 +66,7 @@ async function main(): Promise<void> {
   const { cmd, opts, flags } = parse(process.argv.slice(2));
   const need = (key: string) => opts[key]?.[0] ?? out({ ok: false, error: `--${key} is required` }, 1);
 
-  if (cmd === "threads" || cmd === "mail-thread" || cmd === "search-mail") {
+  if (cmd === "threads" || cmd === "mail-thread" || cmd === "search-mail" || cmd === "media") {
     // The panel asks again in a minute or two, so a read that hangs is given up here, not left waiting on Graph.
     setTimeout(() => out({ ok: false, error: `no answer from Graph in ${READ_LIMIT_MS / 1000} s` }, 1), READ_LIMIT_MS).unref();
     const n = Number.parseInt(opts.mails?.[0] ?? "80", 10);
@@ -73,6 +79,23 @@ async function main(): Promise<void> {
     const { getAccessToken } = await import("./auth.js");
     const { createReader } = await import("./reader.js");
     const reader = createReader({ fetch: globalThis.fetch, token: getAccessToken });
+    if (cmd === "media") {
+      // Every id is checked before the sign-in is looked at, so a bad one never costs a token.
+      const { MEDIA_IDS, MediaRefused } = await import("./reader.js");
+      const id = (key: string, shape: RegExp) => (shape.test(need(key)) ? need(key) : out({ ok: false, error: `bad --${key}` }, 1));
+      const file = isAbsolute(need("out")) ? need("out") : out({ ok: false, error: "--out must be an absolute path" }, 1);
+      const message = id("message", MEDIA_IDS.mail);
+      const attachment = id("attachment", MEDIA_IDS.attachment);
+      try {
+        const { mime, data } = await reader.readMedia(message, attachment);
+        // A new file only ("wx": never through a link someone left at that name), readable by him alone.
+        writeFileSync(file, data, { flag: "wx", mode: 0o600 });
+        out({ ok: true, mime, bytes: data.length }, 0);
+      } catch (err) {
+        if (err instanceof MediaRefused) out({ ok: false, error: err.message, refused: true }, 1);
+        throw err;
+      }
+    }
     const read =
       cmd === "threads" ? await reader.listThreads(Math.min(n, 100))
       : cmd === "search-mail" ? await reader.searchMail(q, Math.min(top, 50))
@@ -102,7 +125,7 @@ async function main(): Promise<void> {
     case "whoami":
       out({ ok: true, ...(await graph.whoAmI()) }, 0);
     default:
-      out({ ok: false, error: `unknown command '${cmd}' (mail | reply | whoami | threads | mail-thread | search-mail)` }, 1);
+      out({ ok: false, error: `unknown command '${cmd}' (mail | reply | whoami | threads | mail-thread | search-mail | media)` }, 1);
   }
 }
 

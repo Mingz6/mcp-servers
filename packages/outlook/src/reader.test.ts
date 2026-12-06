@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createReader, cut, fileNames, mailMessages, readOnlyFetch, searchPhrase, toMailMessage, toReaderMails, withRetry, type Fetch } from "./reader.js";
+import { createReader, cut, imageType, mailAttachments, mailMessages, MEDIA_MAX, readOnlyFetch, searchPhrase, toMailMessage, toReaderMails, withRetry, type Fetch } from "./reader.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GRAPH = "https://graph.microsoft.com/v1.0";
@@ -65,13 +65,30 @@ test("a mail shows only what it added, its file names when they were looked up, 
     from: { emailAddress: { name: "Ming", address: "Me@Example.test" } },
     uniqueBody: { contentType: "text", content: "Thanks.\r\n" }, body: { contentType: "text", content: "Thanks.\r\n> older" },
   };
-  assert.deepEqual(toMailMessage(msg, "me@example.test", ["plan.pdf"]), { id: "9", from: "Ming", me: true, at: "2026-12-04T12:00:00Z", text: "Thanks.", attachments: ["plan.pdf"], system: false });
+  const plan = { name: "plan.pdf", kind: "file" as const, size: 10, ref: "" };
+  assert.deepEqual(toMailMessage(msg, "me@example.test", [plan]), { id: "9", from: "Ming", me: true, at: "2026-12-04T12:00:00Z", text: "Thanks.", attachments: [plan], system: false });
   assert.deepEqual(toMailMessage(msg, "")!.attachments, ["附件在 Outlook 里看"], "not looked up: a line says there are files");
   assert.equal(toMailMessage({ ...msg, isDraft: true }, ""), null, "a draft is not part of the conversation");
   assert.equal(toMailMessage({ id: "10", receivedDateTime: "2026-12-04T12:00:00Z" }, "")!.text, "[没有正文]");
   assert.equal(toMailMessage({ ...msg, uniqueBody: { contentType: "html", content: "<p>hi <b>there</b></p><script>x()</script>" } }, "")!.text, "hi there");
-  assert.deepEqual(fileNames([{ name: "a.pdf" }, { name: "logo.png", isInline: true }, { name: "" }, { name: 7 }, null, { name: "x".repeat(300) }]),
-    ["a.pdf", `${"x".repeat(119)}…`], "an inline picture is part of the body, not a file");
+  const MAIL = "AQMkADAwATM0MDAAMS1iNTcwLWI2NTEtMDACLTAwCgBGAAAD-abc=";
+  assert.deepEqual(mailAttachments(MAIL, [
+    { "@odata.type": "#microsoft.graph.fileAttachment", id: "AQMkATT1=", name: "a.pdf", contentType: "application/pdf", size: 300 },
+    { "@odata.type": "#microsoft.graph.fileAttachment", id: "AQMkATT2=", name: "logo.png", contentType: "image/png", size: 9100, isInline: true },
+    { "@odata.type": "#microsoft.graph.fileAttachment", id: "AQMkATT3=", name: "IMG_1.HEIC", contentType: "application/octet-stream", size: 2_000_000 },
+    { "@odata.type": "#microsoft.graph.fileAttachment", id: "AQMkATT4=", name: "x.svg", contentType: "image/svg+xml", size: 5 },
+    { "@odata.type": "#microsoft.graph.itemAttachment", id: "AQMkATT5=", name: "fwd.png", contentType: "image/png", size: 5 },
+    { "@odata.type": "#microsoft.graph.fileAttachment", id: "-AQMk", name: "y.gif", contentType: "image/gif", size: -1 },
+    { name: "" }, { name: 7 }, null, { name: "x".repeat(300), contentType: "text/plain" }]),
+  [
+    { name: "a.pdf", kind: "file", size: 300, ref: "" },
+    { name: "logo.png", kind: "image", size: 9100, ref: `${MAIL}.AQMkATT2=` },
+    { name: "IMG_1.HEIC", kind: "image", size: 2_000_000, ref: "" },
+    { name: "x.svg", kind: "file", size: 5, ref: "" },
+    { name: "fwd.png", kind: "image", size: 5, ref: "" },
+    { name: "y.gif", kind: "image", size: 0, ref: "" },
+    { name: `${"x".repeat(119)}…`, kind: "file", size: 0, ref: "" },
+  ], "an inline picture is an image too; only a file attachment with ids of their shape, and not HEIC, can be fetched");
   const rows = mailMessages([mail("b", "c", "2026-12-04T11:00:00Z", { internetMessageId: "<2@x>" }), mail("b2", "c", "2026-12-04T11:00:00Z", { internetMessageId: "<2@x>" }),
     mail("a", "c", "2026-12-04T10:00:00Z", { internetMessageId: "<1@x>" })], "");
   assert.deepEqual(rows.map((r) => r.id), ["a", "b"], "oldest first, a mail in two folders once");
@@ -101,6 +118,7 @@ test("threads is one GET of the inbox, newest first, the fields a row needs and 
 test("mail-thread reads the conversation and the file names with GETs only, his replies marked, oldest first", async () => {
   const thread = [
     mail("m3", "conv'1", "2026-12-04T12:00:00Z", { uniqueBody: { contentType: "text", content: "third" }, hasAttachments: true }),
+    mail("m4", "conv'1", "2026-12-04T09:00:00Z", { uniqueBody: { contentType: "text", content: "logo [cid:image001.png@01DA0000.00000000]" } }),
     mail("m2", "conv'1", "2026-12-04T11:00:00Z", { uniqueBody: { contentType: "text", content: "mine" }, from: { emailAddress: { name: "Me", address: "me@example.test" } } }),
     mail("m1", "conv'1", "2026-12-04T10:00:00Z", { uniqueBody: { contentType: "text", content: "first" }, hasAttachments: true }),
     mail("d", "conv'1", "2026-12-04T12:30:00Z", { isDraft: true, hasAttachments: true }),
@@ -109,7 +127,8 @@ test("mail-thread reads the conversation and the file names with GETs only, his 
     if (u.pathname === "/v1.0/me") return { body: { userPrincipalName: "Me@Example.test" } };
     if (u.pathname === "/v1.0/me/messages/m3") return { body: { ...thread[0], subject: "Plans", webLink: "https://outlook.live.com/owa/?ItemID=m3" } };
     if (u.pathname === "/v1.0/me/messages") return { body: { value: thread } };
-    if (u.pathname === "/v1.0/me/messages/m3/attachments") return { body: { value: [{ name: "plan.pdf" }, { name: "sig.png", isInline: true }] } };
+    if (u.pathname === "/v1.0/me/messages/m3/attachments") return { body: { value: [{ name: "plan.pdf", size: 10 }, { name: "sig.png", isInline: true, contentType: "image/png" }] } };
+    if (u.pathname === "/v1.0/me/messages/m4/attachments") return { body: { value: [{ name: "image001.png", isInline: true, contentType: "image/png", size: 9 }] } };
     if (u.pathname === "/v1.0/me/messages/m1/attachments") return { status: 500, body: { error: "x" } };
     return { status: 404, body: {} };
   });
@@ -117,13 +136,16 @@ test("mail-thread reads the conversation and the file names with GETs only, his 
   assert.equal(read.subject, "Plans");
   assert.equal(read.link, "https://outlook.live.com/owa/?ItemID=m3");
   assert.deepEqual(read.messages.map((m) => [m.id, m.text, m.me, m.attachments]),
-    [["m1", "first", false, ["附件在 Outlook 里看"]], ["m2", "mine", true, []], ["m3", "third", false, ["plan.pdf"]]]);
+    [["m4", "logo [cid:image001.png@01DA0000.00000000]", false, [{ name: "image001.png", kind: "image", size: 9, ref: "" }]],
+      ["m1", "first", false, ["附件在 Outlook 里看"]], ["m2", "mine", true, []],
+      ["m3", "third", false, [{ name: "plan.pdf", kind: "file", size: 10, ref: "" }, { name: "sig.png", kind: "image", size: 0, ref: "" }]]],
+    "a mail with only an inline picture is looked up too (its text says [cid:…]); ids that are not ids give no ref");
   assert.ok(calls.every((c) => c.method === "GET" && c.body === undefined), "every request was a GET with no body");
   const list = calls.find((c) => c.url.pathname === "/v1.0/me/messages")!;
   assert.match(list.url.searchParams.get("$filter")!, /conversationId eq 'conv''1'$/, "a quote in the id is doubled, so it stays one value");
   assert.equal(list.headers.Prefer, 'outlook.body-content-type="text"');
   assert.deepEqual(calls.filter((c) => c.url.pathname.endsWith("/attachments")).map((c) => c.url.searchParams.get("$select")),
-    ["name,isInline,contentType", "name,isInline,contentType"], "names only: never contentBytes, and none for a draft");
+    ["id,name,contentType,size,isInline", "id,name,contentType,size,isInline", "id,name,contentType,size,isInline"], "names and sizes: never contentBytes, and none for a draft");
 });
 
 test("search-mail is one GET of Graph's own search for the words as one phrase: previews only, drafts left out, his own marked", async () => {
@@ -215,4 +237,69 @@ test("the read commands: a lapsed sign-in exits 3 with signIn, so the panel can 
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /--message-id is required/);
   assert.equal(run("threads", "--mails", "x").status, 1);
+});
+
+// --- one image, for the conversation page ---------------------------------------------------------------------------
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]);
+const MAIL_ID = "AQMkADAwATM0MDAAMS1iNTcwLWI2NTEtMDACLTAwCgBGAAAD-abc=";
+
+/** A made-up Graph that answers a bytes GET; `pulls` counts the chunks the reader took. */
+function bytesGraph(chunks: Buffer[], headers: Record<string, string> = {}, status = 200) {
+  let pulls = 0;
+  const calls: Call[] = [];
+  const fetch: Fetch = async (url, init = {}) => {
+    calls.push({ url: new URL(url), method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body });
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = chunks[pulls++];
+        if (next) controller.enqueue(new Uint8Array(next));
+        else controller.close();
+      },
+    }, { highWaterMark: 0 });
+    return new Response(body, { status, headers });
+  };
+  return { fetch, calls, pulls: () => pulls };
+}
+
+test("an attached image: one GET of its bytes, kept only when its first bytes say PNG, JPEG, GIF or WebP", async () => {
+  const g = bytesGraph([JPEG], { "content-type": "image/png" });
+  const got = await createReader({ fetch: g.fetch, token: async () => "tok", retryMs: 1 }).readMedia(MAIL_ID, "AQMk/ATT1=");
+  assert.deepEqual([got.mime, got.data.length], ["image/jpeg", JPEG.length], "by its bytes, not the header");
+  assert.equal(g.calls.length, 1);
+  assert.equal(g.calls[0].method, "GET");
+  assert.equal(g.calls[0].url.href, `${GRAPH}/me/messages/${encodeURIComponent(MAIL_ID)}/attachments/AQMk%2FATT1%3D/$value`);
+  assert.equal(g.calls[0].headers.Authorization, "Bearer tok");
+  for (const bytes of [Buffer.from("<svg onload=alert(1)>"), Buffer.from([0x42, 0x4d, 0, 0]), Buffer.alloc(0)]) {
+    const bad = bytesGraph([bytes], { "content-type": "image/svg+xml" });
+    await assert.rejects(createReader({ fetch: bad.fetch, token: async () => "tok", retryMs: 1 }).readMedia(MAIL_ID, "AQMkATT1="), /not an image/);
+  }
+  assert.equal(imageType(PNG), "image/png");
+});
+
+test("an attached image over 15 MB is refused: by its stated size before a byte is read, else at the cap", async () => {
+  const stated = bytesGraph([PNG], { "content-length": String(MEDIA_MAX + 1) });
+  await assert.rejects(createReader({ fetch: stated.fetch, token: async () => "tok", retryMs: 1 }).readMedia(MAIL_ID, "AQMkATT1="), /too big/);
+  assert.equal(stated.pulls(), 0);
+  const mb = Buffer.alloc(1024 * 1024);
+  const streamed = bytesGraph([Buffer.concat([PNG, mb]), ...Array.from({ length: 30 }, () => mb)]);
+  await assert.rejects(createReader({ fetch: streamed.fetch, token: async () => "tok", retryMs: 1 }).readMedia(MAIL_ID, "AQMkATT1="), /too big/);
+  assert.ok(streamed.pulls() <= 17, `stopped at the cap (${streamed.pulls()} chunks)`);
+});
+
+test("media: ids checked and --out required before any token; a lapsed sign-in exits 3 and writes no file", () => {
+  const cache = mkdtempSync(join(tmpdir(), "outlook-cli-"));
+  const env = { PATH: process.env.PATH ?? "", HOME: cache, OUTLOOK_MCP_CLIENT_ID: "00000000-0000-0000-0000-000000000000", OUTLOOK_MCP_TENANT_ID: "consumers", OUTLOOK_MCP_CACHE_DIR: cache };
+  const run = (...args: string[]) => spawnSync(process.execPath, [join(here, "cli.js"), ...args], { encoding: "utf8", env, timeout: 15_000 });
+  const out = join(cache, "x.part");
+  for (const args of [["media", "--message", MAIL_ID, "--attachment", "AQMkATT1="], ["media", "--message", "short", "--attachment", "AQMkATT1=", "--out", out],
+    ["media", "--message", MAIL_ID, "--attachment", "../x", "--out", out], ["media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--out", "rel.png"]]) {
+    const r = run(...args);
+    assert.equal(r.status, 1, `${args.join(" ")}: ${r.stdout}`);
+    assert.equal(JSON.parse(r.stdout.trim().split("\n").pop()!).signIn, undefined);
+  }
+  const r = run("media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--out", out);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.equal(existsSync(out), false);
 });
