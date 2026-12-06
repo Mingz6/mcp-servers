@@ -65,8 +65,7 @@ export async function compareCommits(
   const parsed = parseOwnerRepo(repoUrl);
   if (!parsed) throw new Error(`Invalid GitHub URL: ${repoUrl}`);
 
-  const info = await getRepoInfo(repoUrl);
-  const headRef = head ?? info.default_branch;
+  const headRef = head ?? (await getRepoInfo(repoUrl)).default_branch;
 
   const data = (await githubFetch(
     `/repos/${parsed.owner}/${parsed.repo}/compare/${baseSha}...${headRef}`

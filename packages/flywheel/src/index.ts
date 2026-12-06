@@ -8,12 +8,14 @@ import {
 } from "./github.js";
 import {
     addRepo,
+    canonicalRepoUrl,
     findRepo,
     formatRepoList,
     loadRepos,
     removeRepo,
     retireRepo,
-    saveRepos,
+    updateRepoAfterCheck,
+    updateRepos,
 } from "./repos.js";
 import { checkSingleRepo, formatScoutReport, runScout } from "./scout.js";
 
@@ -64,10 +66,10 @@ server.tool(
     try {
       const data = await loadRepos();
 
-      if (repo) {
+      if (repo !== undefined) {
         const found = findRepo(data, repo);
         if (!found) return toolError(new Error(`Repo not found: ${repo}`));
-        const update = await checkSingleRepo(found);
+        const { headSha, update } = await checkSingleRepo(found);
         if (!update) {
           return {
             content: [
@@ -75,10 +77,7 @@ server.tool(
             ],
           };
         }
-        // Update SHA
-        const sha = await getLatestSha(found.url);
-        const updated = { ...data, repos: data.repos.map((r) => r.url === found.url ? { ...r, lastChecked: new Date().toISOString(), lastCommitSha: sha } : r) };
-        await saveRepos(updated);
+        await updateRepos((fresh) => updateRepoAfterCheck(fresh, found.url, headSha));
         return {
           content: [
             {
@@ -92,21 +91,16 @@ server.tool(
       // Check all active repos
       const active = data.repos.filter((r) => r.status === "active");
       const results: string[] = [];
-      let updatedData = data;
+      const checked: Array<{ url: string; headSha: string }> = [];
 
       for (const r of active) {
         try {
-          const update = await checkSingleRepo(r);
-          const sha = await getLatestSha(r.url);
-          updatedData = {
-            repos: updatedData.repos.map((existing) =>
-              existing.url === r.url
-                ? { ...existing, lastChecked: new Date().toISOString(), lastCommitSha: sha }
-                : existing
-            ),
-          };
+          const { headSha, update } = await checkSingleRepo(r);
+          checked.push({ url: r.url, headSha });
           if (update && update.newCommits > 0) {
             results.push(`**${update.repo}** — +${update.newCommits} commits: ${update.summary.slice(0, 100)}`);
+          } else if (update && update.newCommits < 0) {
+            results.push(`${r.name}: ${update.summary}`);
           } else {
             results.push(`${r.name}: up to date`);
           }
@@ -116,7 +110,10 @@ server.tool(
         }
       }
 
-      await saveRepos(updatedData);
+      // Apply to a fresh read: a repo added or retired while the checks ran keeps that edit.
+      await updateRepos((fresh) =>
+        checked.reduce((acc, c) => updateRepoAfterCheck(acc, c.url, c.headSha), fresh)
+      );
       return {
         content: [{ type: "text" as const, text: results.join("\n\n") }],
       };
@@ -201,28 +198,18 @@ server.tool(
   },
   async ({ url, name, category, why, checkFrequency, addedBy }) => {
     try {
-      const data = await loadRepos();
+      const repoUrl = canonicalRepoUrl(url);
+      if (!repoUrl) return toolError(new Error(`Not a GitHub repo URL: ${url}`));
+      // Fail on a duplicate before spending GitHub calls; updateRepos checks again on a fresh read.
+      addRepo(await loadRepos(), { url: repoUrl, name, category, why, addedBy, checkFrequency });
 
-      // Get initial SHA from GitHub
-      const sha = await getLatestSha(url);
-
-      const updated = addRepo(data, {
-        url,
-        name,
-        category,
-        why,
-        addedBy,
-        checkFrequency,
+      const sha = await getLatestSha(repoUrl);
+      await updateRepos((fresh) => {
+        const updated = addRepo(fresh, { url: repoUrl, name, category, why, addedBy, checkFrequency });
+        return {
+          repos: updated.repos.map((r) => (r.url === repoUrl ? { ...r, lastCommitSha: sha } : r)),
+        };
       });
-
-      // Set the initial SHA
-      const finalData = {
-        repos: updated.repos.map((r) =>
-          r.url === url ? { ...r, lastCommitSha: sha } : r
-        ),
-      };
-
-      await saveRepos(finalData);
       return {
         content: [
           {
@@ -247,9 +234,7 @@ server.tool(
   },
   async ({ repo }) => {
     try {
-      const data = await loadRepos();
-      const updated = removeRepo(data, repo);
-      await saveRepos(updated);
+      await updateRepos((fresh) => removeRepo(fresh, repo));
       return {
         content: [
           { type: "text" as const, text: `Removed **${repo}** from watchlist.` },
@@ -276,9 +261,7 @@ server.tool(
   },
   async ({ repo, replacedBy, reason }) => {
     try {
-      const data = await loadRepos();
-      const updated = retireRepo(data, repo, replacedBy, reason);
-      await saveRepos(updated);
+      await updateRepos((fresh) => retireRepo(fresh, repo, replacedBy, reason));
       return {
         content: [
           {
@@ -334,10 +317,13 @@ server.tool(
       .describe("Filter by programming language"),
     minStars: z
       .number()
+      .int()
+      .min(0)
       .default(50)
       .describe("Minimum stars to consider (default: 50)"),
     minAgeDays: z
       .number()
+      .min(0)
       .default(7)
       .describe("Minimum repo age in days (default: 7)"),
     sort: z
@@ -346,6 +332,8 @@ server.tool(
       .describe("Sort order: growth-score (default), stars, or updated"),
     maxResults: z
       .number()
+      .int()
+      .min(1)
       .default(10)
       .describe("Max results to return (default: 10)"),
   },
