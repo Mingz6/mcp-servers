@@ -170,9 +170,10 @@ function hasAttachmentPart(part: any): boolean {
   return false;
 }
 
-// imapflow's search() returns false when the server refuses the command; that is not "no mail".
-function checkSearch(uids: number[] | false, what: string): number[] {
-  if (uids === false) throw new Error(`The ${what} search failed: the server refused it or it could not be sent.`);
+// imapflow's search() returns false when the server refuses the command, and undefined when no mailbox is selected any
+// more (the connection closed after the lock). Neither is "no mail".
+export function checkSearch(uids: number[] | false | undefined, what: string): number[] {
+  if (!Array.isArray(uids)) throw new Error(`The ${what} search failed: the server refused it or it could not be sent.`);
   return uids;
 }
 
