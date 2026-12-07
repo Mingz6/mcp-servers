@@ -7,20 +7,37 @@ const NAME_BYTES = 200;
 const EXT_BYTES = 16;
 const FALLBACK_NAME = "attachment";
 
+/** Bytes a name takes on disk in either Unicode form: HFS+ stores names decomposed, so "한" takes 9 bytes, not 3. */
+const nameBytes = (s: string) => Math.max(Buffer.byteLength(s), Buffer.byteLength(s.normalize("NFD")));
+
+/** Nothing left that names a file: "", "...", "_._". */
+const EMPTY = /^[._]*$/;
+
 /**
- * A mail's file name as one part of a path: no folder separator, control character, leading dot or space, so ".." or
- * "a/b.pdf" can't name a folder. Letters of any language stay, so "体检报告.pdf" keeps its name. At most 200 bytes,
- * cut before the extension.
+ * A mail's file name as one part of a path that is safe in a shell line, quoted or not. The sender picks the name, and
+ * the path goes back to an agent that may paste it into a command, so only what no shell reads as syntax stays:
+ * letters, digits and marks of any script, ".", "_" and "-". Everything else becomes "_", space included, because an
+ * unquoted path with a space splits into two words and "a -n.pdf" hands "-n" to the command. "体检报告.pdf" keeps its
+ * name, "Invoice (final).pdf" becomes "Invoice__final_.pdf", "$(id).pdf" becomes "__id_.pdf".
+ *
+ * No leading dot, space or hyphen, so ".." can't name a folder, ".x" can't hide and "-rf" can't pass for an option.
+ * Composed (NFC) form, so the two spellings of "Café" give one name; `saveAttachment` gives every save its own folder,
+ * so one name never overwrites another file. At most 200 bytes in either form, cut before the extension.
  */
 export function fileName(name: string): string {
-  // Also the marks that turn text around (U+202E): "photo\u202Egpj.exe" would read as "photoexe.jpg".
-  const clean = name.replace(/[\u0000-\u001f\u007f/\\:\u202a-\u202e\u2066-\u2069]/g, "_").replace(/^[\s.]+/, "").trimEnd();
-  if (!clean) return FALLBACK_NAME;
-  if (Buffer.byteLength(clean) <= NAME_BYTES) return clean;
-  const ext = Buffer.byteLength(extname(clean)) <= EXT_BYTES ? extname(clean) : "";
-  const stem = Array.from(clean.slice(0, clean.length - ext.length));
-  while (stem.length && Buffer.byteLength(stem.join("") + ext) > NAME_BYTES) stem.pop();
-  return stem.join("").trimEnd() + ext;
+  const clean = name
+    .normalize("NFC")
+    .replace(/^[\s.-]+/u, "")
+    .replace(/\s+$/u, "")
+    .replace(/[^\p{L}\p{N}\p{M}._-]/gu, "_");
+  if (EMPTY.test(clean)) return FALLBACK_NAME;
+  if (nameBytes(clean) <= NAME_BYTES) return clean;
+  const ext = nameBytes(extname(clean)) <= EXT_BYTES ? extname(clean) : "";
+  // Every character takes a byte at least, so no more than NAME_BYTES of them can fit: a long name is cut in one pass.
+  const stem = Array.from(clean.slice(0, clean.length - ext.length)).slice(0, NAME_BYTES);
+  while (stem.length && nameBytes(stem.join("") + ext) > NAME_BYTES) stem.pop();
+  const cut = stem.join("");
+  return EMPTY.test(cut) ? FALLBACK_NAME + ext : cut + ext;
 }
 
 /**
