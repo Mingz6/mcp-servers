@@ -28,7 +28,8 @@ export function fileName(name: string): string {
   const clean = name
     .normalize("NFC")
     .replace(/^[\s.-]+/u, "")
-    .replace(/\s+$/u, "")
+    // trimEnd, not /\s+$/: the regex tries again at every blank of a run inside the name, 50 seconds for 300,000.
+    .trimEnd()
     .replace(/[^\p{L}\p{N}\p{M}._-]/gu, "_");
   if (EMPTY.test(clean)) return FALLBACK_NAME;
   if (nameBytes(clean) <= NAME_BYTES) return clean;

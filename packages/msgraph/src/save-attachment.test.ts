@@ -116,6 +116,18 @@ test("a very long name is cut in one pass, not one character at a time", () => {
   assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
 });
 
+test("a long run of blanks inside a name is cleaned in one pass", () => {
+  // "a", 300,000 spaces, "b.pdf" fits in one mail as an RFC 2231 name; a trailing-blank regex that restarts at every
+  // space of the run took 50 seconds on it, with the server's event loop held the whole time (review, 2026-12-07).
+  for (const blank of [" ", "\u3000", "\t"]) {
+    const started = Date.now();
+    const out = fileName("a" + blank.repeat(300_000) + "b.pdf");
+    const ms = Date.now() - started;
+    assert.equal(out, "a" + "_".repeat(195) + ".pdf", JSON.stringify(blank));
+    assert.ok(ms < 3000, `${JSON.stringify(blank)}: ${ms} ms`);
+  }
+});
+
 test("two spellings of one name give one file name, and two saves of it never share a path", async () => {
   const composed = "Café résumé.pdf".normalize("NFC");
   const decomposed = composed.normalize("NFD");
