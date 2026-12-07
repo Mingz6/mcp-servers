@@ -10,7 +10,7 @@ import {
     readMessage,
     searchMail,
 } from "./imap-client.js";
-import { saveAttachment, savedReply } from "./save-attachment.js";
+import { fileName, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "imap-mail",
@@ -33,7 +33,7 @@ function formatDate(iso: string | null): string {
 const MAX_UID = 4294967295;
 const uidSchema = z.number().int().min(1).max(MAX_UID);
 
-// Text from a mail's headers (subject, sender, recipients, a file name) is shown on one line. An encoded line break in
+// Text from a mail's headers (subject, sender, recipients) is shown on one line. An encoded line break in
 // it could otherwise add a line of its own, such as a fake "UID: 1" under another mail. U+0085, U+2028 and U+2029 end a
 // line for many readers too.
 function oneLine(text: string): string {
@@ -166,8 +166,10 @@ server.tool(
         return { content: [{ type: "text" as const, text: "No attachments on this email." }] };
       }
 
+      // The name a download saves the file as, and only the MIME type: the sender picks both, and an agent may build a
+      // command from this list.
       const lines = attachments.map(
-        (a) => `${a.index}. ${oneLine(a.filename)}\n   Type: ${a.contentType} | Size: ${(a.size / 1024).toFixed(1)} KB`
+        (a) => `${a.index}. ${fileName(a.filename)}\n   Type: ${mimeType(a.contentType)} | Size: ${(a.size / 1024).toFixed(1)} KB`
       );
 
       return {
