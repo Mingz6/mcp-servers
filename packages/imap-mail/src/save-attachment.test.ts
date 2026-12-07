@@ -131,9 +131,9 @@ test("a long run of blanks inside a name is cleaned in one pass", () => {
 test("a letter keeps at most 8 marks, so the file system takes the name, and real writing keeps all of its marks", async () => {
   // APFS refuses a name with 32 or more combining marks in a row (EILSEQ): a "Zalgo" name could not be saved at all.
   const names = [
-    "invoice" + "́".repeat(32) + ".pdf",
+    "invoice" + "\u0301".repeat(32) + ".pdf",
     "Zalgo" + Array.from({ length: 40 }, (_, i) => String.fromCharCode(0x300 + (i % 3))).join("") + ".pdf",
-    "x" + "́".repeat(100_000) + ".pdf",
+    "x" + "\u0301".repeat(100_000) + ".pdf",
   ];
   for (const name of names) {
     const out = fileName(name);
