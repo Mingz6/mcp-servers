@@ -274,6 +274,21 @@ test("a repo whose saved SHA no longer compares is not reported as up to date", 
   }
 });
 
+test("check_updates on one force-pushed repo says the commits were not compared, not \"-1 new commits\"", async () => {
+  const h = await startHarness(TWO_REPOS);
+  try {
+    await h.call("flywheel_add_repo", addArgs("https://github.com/o/a", "a"));
+    await h.setScenario({ repos: { "o/a": { sha: "a2" }, "o/b": { sha: "b1" } } });
+    const one = await h.call("flywheel_check_updates", { repo: "a" });
+    assert.equal(one.isError, false, one.text);
+    assert.doesNotMatch(one.text, /-1 new commits/, one.text);
+    assert.match(one.text, /not compared/, one.text);
+    assert.match(one.text, /SHA reset/, one.text);
+  } finally {
+    await h.close();
+  }
+});
+
 test("a commit that lands while check_updates runs is reported, not skipped", async () => {
   const h = await startHarness(TWO_REPOS);
   try {

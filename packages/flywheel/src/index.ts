@@ -78,11 +78,13 @@ server.tool(
           };
         }
         await updateRepos((fresh) => updateRepoAfterCheck(fresh, found.url, headSha));
+        // -1 means the saved SHA no longer compares (a force push): there is no count to give.
+        const commits = update.newCommits < 0 ? "commits not compared" : `${update.newCommits} new commits`;
         return {
           content: [
             {
               type: "text" as const,
-              text: `**${update.repo}** — ${update.newCommits} new commits\n\n${update.summary}\n\nRelevant files: ${update.relevantFiles.join(", ") || "none"}\nAction: ${update.actionSuggested}`,
+              text: `**${update.repo}** — ${commits}\n\n${update.summary}\n\nRelevant files: ${update.relevantFiles.join(", ") || "none"}\nAction: ${update.actionSuggested}`,
             },
           ],
         };
