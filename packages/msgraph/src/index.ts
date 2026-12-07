@@ -29,7 +29,7 @@ import {
   searchMail,
   sendMail,
 } from "./outlook-graph.js";
-import { saveAttachment } from "./save-attachment.js";
+import { saveAttachment, savedReply } from "./save-attachment.js";
 import {
   createLoopFile,
   deleteLoopFile,
@@ -801,7 +801,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Downloaded: ${attachment.name}\nType: ${attachment.contentType}\nSize: ${(attachment.size / 1024).toFixed(1)} KB\nSaved to: ${filePath}`,
+            text: savedReply(filePath, attachment.contentType, attachment.size),
           },
         ],
       };

@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { createDraft, deleteDrafts, downloadAttachment, listAttachments, listFolderMessages, listInbox, listUnread, markAsRead, readMessage, replyToMessage, searchMail, sendMail } from "./graph.js";
-import { saveAttachment } from "./save-attachment.js";
+import { saveAttachment, savedReply } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "outlook",
@@ -310,7 +310,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Downloaded: ${attachment.name}\nType: ${attachment.contentType}\nSize: ${(attachment.size / 1024).toFixed(1)} KB\nSaved to: ${filePath}`,
+            text: savedReply(filePath, attachment.contentType, attachment.size),
           },
         ],
       };

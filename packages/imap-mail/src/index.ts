@@ -10,7 +10,7 @@ import {
     readMessage,
     searchMail,
 } from "./imap-client.js";
-import { saveAttachment } from "./save-attachment.js";
+import { saveAttachment, savedReply } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "imap-mail",
@@ -177,7 +177,7 @@ server.tool(
         content: [
           {
             type: "text" as const,
-            text: `Downloaded: ${attachment.filename}\nType: ${attachment.contentType}\nSize: ${(attachment.size / 1024).toFixed(1)} KB\nSaved to: ${filePath}`,
+            text: savedReply(filePath, attachment.contentType, attachment.size),
           },
         ],
       };

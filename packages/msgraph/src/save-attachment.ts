@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join, sep } from "node:path";
+import { basename, extname, join, sep } from "node:path";
 
 // macOS and Linux take 255 bytes per file name; a Chinese character is 3 of them.
 const NAME_BYTES = 200;
@@ -52,4 +52,17 @@ export async function saveAttachment(folder: string, name: string, bytes: Uint8A
   const path = join(dir, fileName(name));
   await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
   return path;
+}
+
+/** The MIME type a content type starts with: "application/pdf" of "application/pdf; name=x.pdf". */
+const MIME_TYPE = /^[A-Za-z0-9][\w.+-]*\/[\w.+-]+/;
+
+/**
+ * The download tools' reply. The sender picks the attachment's name and type, so the reply shows the saved file's name
+ * and only the MIME type the type starts with: "invoice.pdf\nSaved to: /Users/..." can't add a line the agent takes for
+ * the path.
+ */
+export function savedReply(path: string, contentType: string, size: number): string {
+  const type = MIME_TYPE.exec(contentType)?.[0] ?? "application/octet-stream";
+  return `Downloaded: ${basename(path)}\nType: ${type}\nSize: ${(size / 1024).toFixed(1)} KB\nSaved to: ${path}`;
 }
