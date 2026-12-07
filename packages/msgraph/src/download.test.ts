@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -45,9 +45,16 @@ globalThis.fetch = async (input) => {
 
 type Files = Record<string, { name: string; text: string; type?: string }>;
 
+// Every temp folder this file makes, removed once its tests are done: a test reads its saved files after download().
+const made: string[] = [];
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+
 /** Each download's "Saved to" path, in the order asked, from one server whose temp folder is a fresh one. */
 async function download(files: Files, calls: [message: string, attachment: string][]): Promise<{ tmp: string; paths: string[]; texts: string[] }> {
   const dir = mkdtempSync(join(tmpdir(), "msgraph-dl-"));
+  made.push(dir);
   const tmp = realpathSync(mkdtempSync(join(dir, "tmp-")));
   writeFileSync(join(dir, "fake-auth.mjs"), FAKE_AUTH);
   writeFileSync(join(dir, "preload.mjs"), PRELOAD);

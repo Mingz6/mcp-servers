@@ -2,10 +2,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const SERVER = fileURLToPath(new URL("./index.js", import.meta.url));
@@ -63,8 +63,13 @@ interface Harness {
   home: string;
 }
 
+// Every temp folder this file makes, removed once its tests are done.
+const made: string[] = [];
+after(() => Promise.all(made.map((dir) => rm(dir, { recursive: true, force: true }))));
+
 async function startHarness(scenario: Scenario, extraEnv: Record<string, string> = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), "flywheel-test-"));
+  made.push(dir);
   const home = join(dir, "home");
   const reposFile = join(home, ".config", "flywheel", "repos.json");
   const scenarioFile = join(dir, "scenario.json");
@@ -164,6 +169,7 @@ test("a repo retired while check_updates runs stays retired", async () => {
 
 test("another process reading repos.json while it is saved never sees half a file", async () => {
   const dir = await mkdtemp(join(tmpdir(), "flywheel-torn-"));
+  made.push(dir);
   await mkdir(join(dir, ".config", "flywheel"), { recursive: true });
   await writeFile(join(dir, ".config", "flywheel", "repos.json"), '{"repos":[]}');
   const writer = `const { saveRepos } = await import(process.argv[1]);

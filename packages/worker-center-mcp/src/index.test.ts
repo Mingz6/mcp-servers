@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,8 +72,15 @@ interface Env {
   scpLog: string;
 }
 
+// Every temp folder this file makes, removed once its tests are done.
+const made: string[] = [];
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+
 function setup(opts: { latestRunHoursAgo?: number; runs?: boolean } = {}): Env {
   const dir = mkdtempSync(join(tmpdir(), "worker-center-mcp-"));
+  made.push(dir);
   const db = join(dir, "market.db");
   makeDb(db, opts);
   return { dir, db, scpLog: join(dir, "scp.log") };
@@ -87,6 +94,7 @@ let fakeBin: string | null = null;
 function fakeScpDir(): string {
   if (!fakeBin) {
     fakeBin = mkdtempSync(join(tmpdir(), "worker-center-mcp-bin-"));
+    made.push(fakeBin);
     writeFileSync(join(fakeBin, "scp"), FAKE_SCP);
     chmodSync(join(fakeBin, "scp"), 0o755);
   }
