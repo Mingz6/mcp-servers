@@ -125,8 +125,13 @@ class FakeImap {
     return new Promise((resolve) => this.server.close(() => resolve()));
   }
 
+  /**
+   * UIDs start at 1000 and leave gaps, as on a mailbox that has had mail deleted, so a UID is never also a sequence
+   * number: a call that sends a UID as a sequence number (or reads one back as a UID) finds the wrong mail or none.
+   */
   add(raw: string, opts: { seen?: boolean; internalDate?: string } = {}): number {
-    const uid = (this.messages.at(-1)?.uid ?? 0) + 1;
+    const last = this.messages.at(-1)?.uid;
+    const uid = last === undefined ? 1000 : last + 10;
     this.messages.push({
       uid,
       raw,
@@ -528,11 +533,12 @@ test("inbox: empty mailbox, all-read with unreadOnly, wrong count types", async 
 
 test("inbox and search list the newest mail first", async () => {
   fake.reset();
-  for (const n of [1, 2, 3, 4]) fake.add(mail({ subject: `invoice ${n}`, date: `Mon, 0${n} Dec 2026 10:00:00 +0000` }));
+  const uids = [1, 2, 3, 4].map((n) => fake.add(mail({ subject: `invoice ${n}`, date: `Mon, 0${n} Dec 2026 10:00:00 +0000` })));
+  const newest = [uids[3], uids[2], uids[1]];
   const s = await start();
   try {
-    assert.deepEqual(uidsIn((await call(s.client, "imap_inbox", { count: 3 })).text), [4, 3, 2]);
-    assert.deepEqual(uidsIn((await call(s.client, "imap_search", { query: "invoice", count: 3 })).text), [4, 3, 2]);
+    assert.deepEqual(uidsIn((await call(s.client, "imap_inbox", { count: 3 })).text), newest);
+    assert.deepEqual(uidsIn((await call(s.client, "imap_search", { query: "invoice", count: 3 })).text), newest);
   } finally {
     await s.client.close();
   }
@@ -589,7 +595,7 @@ test("search: an empty or blank query is refused instead of listing everything",
 test("search: quotes, a line break with an IMAP command, and Chinese stay one search", async () => {
   fake.reset();
   fake.add(mail({ subject: "invoice" }));
-  fake.add(mail({ subject: "发票 12月" }));
+  const zhUid = fake.add(mail({ subject: "发票 12月" }));
   const s = await start();
   try {
     const quoted = await call(s.client, "imap_search", { query: 'x" OR ALL (\\Deleted' });
@@ -601,7 +607,7 @@ test("search: quotes, a line break with an IMAP command, and Chinese stay one se
     assert.ok(fake.messages.every((m) => !m.flags.has("\\Deleted")), "injected STORE ran");
     assert.ok(!fake.commands.some((c) => /^A99[89] /.test(c)), "injected command reached the server");
     const zh = await call(s.client, "imap_search", { query: "发票" });
-    assert.deepEqual(uidsIn(zh.text), [2]);
+    assert.deepEqual(uidsIn(zh.text), [zhUid]);
   } finally {
     await s.client.close();
   }
@@ -609,7 +615,7 @@ test("search: quotes, a line break with an IMAP command, and Chinese stay one se
 
 test("read, attachments, download: UIDs and indexes that are not whole positive numbers are refused", async () => {
   fake.reset();
-  fake.add(mail({ subject: "x", attachments: [{ filename: "a.txt", content: "A" }] }));
+  const real = fake.add(mail({ subject: "x", attachments: [{ filename: "a.txt", content: "A" }] }));
   const s = await start();
   try {
     for (const uid of [0, -1, 2.5, 1e21]) {
@@ -623,7 +629,7 @@ test("read, attachments, download: UIDs and indexes that are not whole positive 
       assert.doesNotMatch(m.text, /Command failed|BAD/, `mark_read uid ${uid} reached the server: ${m.text}`);
     }
     for (const index of [-1, 2.5]) {
-      const r = await call(s.client, "imap_download_attachment", { uid: 1, index });
+      const r = await call(s.client, "imap_download_attachment", { uid: real, index });
       assert.equal(r.isError, true, `index ${index}: ${r.text}`);
     }
     const missing = await call(s.client, "imap_read", { uid: 999 });
@@ -828,12 +834,13 @@ test("a server that refuses SEARCH or STORE is reported, not shown as no mail or
   const uid = fake.add(mail({ subject: "x" }));
   const s = await start();
   try {
-    fake.refuseOn = /UID SEARCH/;
+    // UID or sequence form alike: the refusal is what is tested, not the form of the command
+    fake.refuseOn = /\bSEARCH\b/;
     for (const [tool, args] of [["imap_inbox", {}], ["imap_search", { query: "x" }]] as const) {
       const r = await call(s.client, tool, args);
       assert.equal(r.isError, true, `${tool}: ${r.text}`);
     }
-    fake.refuseOn = /UID STORE/;
+    fake.refuseOn = /\bSTORE\b/;
     const m = await call(s.client, "imap_mark_read", { uids: [uid] });
     assert.equal(m.isError, true, m.text);
     assert.equal(fake.messages[0].flags.has("\\Seen"), false);
@@ -844,10 +851,10 @@ test("a server that refuses SEARCH or STORE is reported, not shown as no mail or
 
 test("five calls at once each get their own connection and all answer", async () => {
   fake.reset();
-  for (let n = 0; n < 5; n++) fake.add(mail({ subject: `m${n}` }));
+  const uids = [0, 1, 2, 3, 4].map((n) => fake.add(mail({ subject: `m${n}` })));
   const s = await start();
   try {
-    const results = await Promise.all([1, 2, 3, 4, 5].map((uid) => call(s.client, "imap_read", { uid })));
+    const results = await Promise.all(uids.map((uid) => call(s.client, "imap_read", { uid })));
     results.forEach((r, i) => assert.match(r.text, new RegExp(`Subject: m${i}`)));
     assert.equal(fake.logins, 5);
   } finally {
@@ -860,7 +867,7 @@ test("a connection reset mid-call fails that call and the server keeps running",
   fake.add(mail({ subject: "survivor" }));
   const s = await start();
   try {
-    fake.resetOn = /UID FETCH/;
+    fake.resetOn = /\bFETCH\b/;
     const r = await call(s.client, "imap_inbox", {}).catch((e: Error) => ({ text: `transport: ${e.message}`, isError: true }));
     assert.equal(r.isError, true, r.text);
     fake.resetOn = null;
