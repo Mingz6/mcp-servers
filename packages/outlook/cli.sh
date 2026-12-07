@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Loads nvm's Node and the account settings in .env (untracked, same values as the outlook-mingz6
 # entry in mcp.json), then runs the unattended personal-mail sender (src/cli.ts) for outbox.py, and its two
-# read commands (threads, mail-thread) for the Ming HQ panel.
+# read commands (threads, mail-thread, search-mail, media) for the Ming HQ panel.
 #
 #   cli.sh login    sign in again, in a terminal (device code): what the panel says to run when the sign-in lapsed.
 #                   `npm run login` alone does not load .env.

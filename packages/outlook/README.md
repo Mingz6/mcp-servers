@@ -102,11 +102,15 @@ on Mail.app having already fetched and persisted that specific message locally.
 ## Read commands for the Ming HQ panel
 
 `cli.sh threads` (the inbox, one row per conversation), `cli.sh mail-thread --message-id ID` (one conversation,
-oldest first, with file names) and `cli.sh search-mail --q WORDS [--top N]` (Graph's own `$search` over every folder,
-by word, at most 50, drafts left out, no body fetched: the panel's message search) print one JSON line each. The
-words are 2 to 80 characters with no control character, checked before the sign-in. They reach Graph only through `src/reader.ts`, whose fetch
-refuses any method but GET, any body and any host but Graph, so they mark nothing read and send nothing; the tests
-prove it. A lapsed sign-in exits 3 with `"signIn": true`; `cli.sh login` signs in again with the `.env` settings loaded.
+oldest first, each mail's attachments as name, kind, size and, for an attached picture, a ref) and
+`cli.sh search-mail --q WORDS [--top N]` (Graph's own `$search` over every folder, by word, at most 50, drafts left
+out, no body fetched: the panel's message search) print one JSON line each. The words are 2 to 80 characters with no
+control character, checked before the sign-in. `cli.sh media --message M --attachment A --out FILE` writes one
+attached picture to a new file (mode 0600, never over an existing one) for the panel's picture cache: only when its
+first bytes say PNG, JPEG, GIF or WebP, never SVG, never over 15 MB (by the stated size before a byte is read, else at
+the cap). They reach Graph only through `src/reader.ts`, whose fetch refuses any method but GET, any body and any host
+but Graph, so they mark nothing read and send nothing; the tests prove it. A lapsed sign-in exits 3 with
+`"signIn": true`; `cli.sh login` signs in again with the `.env` settings loaded.
 
 ## Sending behavior
 
