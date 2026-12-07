@@ -1,8 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { mkdir, writeFile } from "fs/promises";
+import { mkdir, mkdtemp, writeFile } from "fs/promises";
 import { tmpdir } from "os";
-import { join } from "path";
+import { extname, join } from "path";
 import { z } from "zod";
 import {
     accountLabel,
@@ -27,8 +27,34 @@ function toolError(err: unknown) {
   };
 }
 
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString();
+function formatDate(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleString() : "(no date)";
+}
+
+// IMAP UIDs are unsigned 32-bit numbers starting at 1.
+const MAX_UID = 4294967295;
+const uidSchema = z.number().int().min(1).max(MAX_UID);
+
+// A file name from an email header is shown on one line, so it cannot add lines such as a second "Saved to:".
+function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]+/g, " ");
+}
+
+// macOS and most Linux file systems allow 255 bytes per name; leave room.
+const MAX_NAME_BYTES = 200;
+
+// Keeps any script (发票.pdf stays 发票.pdf); drops separators, control characters and leading dots.
+function safeFileName(name: string, index: number): string {
+  const cleaned = name.replace(/[\/\\:*?"<>|\u0000-\u001f\u007f]/g, "_").replace(/^[.\s]+/, "").trim();
+  if (!cleaned) return `attachment-${index}`;
+  if (Buffer.byteLength(cleaned) <= MAX_NAME_BYTES) return cleaned;
+  const ext = extname(cleaned).slice(0, 16);
+  let stem = "";
+  for (const ch of Array.from(cleaned.slice(0, cleaned.length - ext.length))) {
+    if (Buffer.byteLength(stem + ch + ext) > MAX_NAME_BYTES) break;
+    stem += ch;
+  }
+  return stem + ext;
 }
 
 // --- Tools ---
@@ -37,7 +63,7 @@ server.tool(
   "imap_inbox",
   "List recent emails from the inbox. Which account this reads depends on the mcp.json entry (IMAP_MCP_LABEL identifies it below).",
   {
-    count: z.number().min(1).max(50).default(15).describe("Number of emails to return (default 15, max 50)"),
+    count: z.number().int().min(1).max(50).default(15).describe("Number of emails to return (default 15, max 50)"),
     unreadOnly: z.boolean().default(false).describe("If true, only return unread emails"),
   },
   async ({ count, unreadOnly }) => {
@@ -74,8 +100,13 @@ server.tool(
   "imap_search",
   "Search this mailbox by keyword. Matches subject, sender, or message body.",
   {
-    query: z.string().describe("Search query — matches subject, sender, or body text"),
-    count: z.number().min(1).max(25).default(10).describe("Number of results to return (default 10, max 25)"),
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((q) => !/[\r\n]/.test(q), "A search query cannot contain a line break")
+      .describe("Search query — matches subject, sender, or body text"),
+    count: z.number().int().min(1).max(25).default(10).describe("Number of results to return (default 10, max 25)"),
   },
   async ({ query, count }) => {
     try {
@@ -110,7 +141,7 @@ server.tool(
   "imap_read",
   "Read the full content of a specific email by its UID. Use imap_inbox or imap_search first to find the UID.",
   {
-    uid: z.number().describe("The email UID (from imap_inbox or imap_search)"),
+    uid: uidSchema.describe("The email UID (from imap_inbox or imap_search)"),
   },
   async ({ uid }) => {
     try {
@@ -140,7 +171,7 @@ server.tool(
   "imap_attachments",
   "List attachments on an email. Use imap_inbox or imap_search first to find the UID.",
   {
-    uid: z.number().describe("The email UID"),
+    uid: uidSchema.describe("The email UID"),
   },
   async ({ uid }) => {
     try {
@@ -151,7 +182,7 @@ server.tool(
       }
 
       const lines = attachments.map(
-        (a) => `${a.index}. ${a.filename}\n   Type: ${a.contentType} | Size: ${(a.size / 1024).toFixed(1)} KB`
+        (a) => `${a.index}. ${oneLine(a.filename)}\n   Type: ${a.contentType} | Size: ${(a.size / 1024).toFixed(1)} KB`
       );
 
       return {
@@ -167,23 +198,25 @@ server.tool(
   "imap_download_attachment",
   "Download an email attachment to a local temp file. Returns the file path. Use imap_attachments first to get the attachment index.",
   {
-    uid: z.number().describe("The email UID"),
-    index: z.number().describe("The attachment index (from imap_attachments)"),
+    uid: uidSchema.describe("The email UID"),
+    index: z.number().int().min(0).describe("The attachment index (from imap_attachments)"),
   },
   async ({ uid, index }) => {
     try {
       const attachment = await downloadAttachment(uid, index);
-      const dir = join(tmpdir(), "imap-mail-attachments");
-      await mkdir(dir, { recursive: true });
-      const safeName = attachment.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const filePath = join(dir, safeName);
+      // A folder per download: two attachments named image.png, or the same name from two
+      // accounts, never overwrite each other's file.
+      const base = join(tmpdir(), "imap-mail-attachments");
+      await mkdir(base, { recursive: true });
+      const dir = await mkdtemp(join(base, `${uid}-${index}-`));
+      const filePath = join(dir, safeFileName(attachment.filename, index));
       await writeFile(filePath, attachment.content);
 
       return {
         content: [
           {
             type: "text" as const,
-            text: `Downloaded: ${attachment.filename}\nType: ${attachment.contentType}\nSize: ${(attachment.size / 1024).toFixed(1)} KB\nSaved to: ${filePath}`,
+            text: `Downloaded: ${oneLine(attachment.filename)}\nType: ${attachment.contentType}\nSize: ${(attachment.size / 1024).toFixed(1)} KB\nSaved to: ${filePath}`,
           },
         ],
       };
@@ -197,12 +230,18 @@ server.tool(
   "imap_mark_read",
   "Mark one or more emails as read by their UIDs.",
   {
-    uids: z.array(z.number()).min(1).describe("Array of email UIDs to mark as read"),
+    uids: z.array(uidSchema).min(1).describe("Array of email UIDs to mark as read"),
   },
   async ({ uids }) => {
     try {
-      const count = await markAsRead(uids);
-      return { content: [{ type: "text" as const, text: `Marked ${count} email${count === 1 ? "" : "s"} as read.` }] };
+      const { marked, notFound } = await markAsRead(uids);
+      const missing = notFound.length > 0 ? ` Not found: UID ${notFound.join(", ")}.` : "";
+      return {
+        content: [
+          { type: "text" as const, text: `Marked ${marked.length} email${marked.length === 1 ? "" : "s"} as read.${missing}` },
+        ],
+        ...(marked.length === 0 ? { isError: true as const } : {}),
+      };
     } catch (err) {
       return toolError(err);
     }

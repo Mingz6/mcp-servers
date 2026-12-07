@@ -14,12 +14,20 @@ package instead (Graph API — richer and no password handling required).
 | `imap_search` | Search by keyword across subject, sender, body |
 | `imap_read` | Read full email content by UID |
 | `imap_attachments` | List attachments on a message |
-| `imap_download_attachment` | Download an attachment to a local temp file |
-| `imap_mark_read` | Mark messages as read by UID |
+| `imap_download_attachment` | Download an attachment to its own folder under the temp dir (`imap-mail-attachments/<uid>-<index>-*/`), so two files with the same name never overwrite each other |
+| `imap_mark_read` | Mark messages as read by UID; says which UIDs were not found |
+
+Lists show the newest mail first. A mail with a missing or broken `Date` header shows when the
+server received it.
 
 No `imap_send` yet — this package was built to solve *reading* reliably (the
 Apple Mail local-cache sync gap). Sending would need SMTP + its own credential
 handling; add it later if actually needed.
+
+## Tests
+
+`npm test -w packages/imap-mail` starts the server over stdio against a fake IMAP server on
+127.0.0.1 (TLS with a throwaway certificate made by `openssl`). No real mailbox is touched.
 
 ## Why IMAP instead of each provider's own API
 

@@ -589,9 +589,12 @@ test("search: quotes, a line break with an IMAP command, and Chinese stay one se
   fake.add(mail({ subject: "发票 12月" }));
   const s = await start();
   try {
+    const quoted = await call(s.client, "imap_search", { query: 'x" OR ALL (\\Deleted' });
+    assert.match(quoted.text, /No emails found/, JSON.stringify(fake.commands));
     const inject = 'x" OR ALL\r\nA999 UID STORE 1:* +FLAGS (\\Deleted)\r\nA998 NOOP "';
     const r = await call(s.client, "imap_search", { query: inject });
-    assert.match(r.text, /No emails found/);
+    assert.equal(r.isError, true, r.text);
+    assert.match(r.text, /line break/, r.text);
     assert.ok(fake.messages.every((m) => !m.flags.has("\\Deleted")), "injected STORE ran");
     assert.ok(!fake.commands.some((c) => /^A99[89] /.test(c)), "injected command reached the server");
     const zh = await call(s.client, "imap_search", { query: "发票" });
