@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   attachmentPath, cut, getOnly, hostedContentPath, htmlToText, imageType, mailAttachments, mailMessages, mapLimit, MEDIA_MAX, readChatAround, readMailThread,
-  readMedia, searchChats, searchMail, searchPhrase, toMailMessage, toReaderChat, toReaderMails, toReaderMessage, withRetry,
+  readMedia, sameConversation, searchChats, searchMail, searchPhrase, toMailMessage, toReaderChat, toReaderMails, toReaderMessage, withRetry,
 } from "./reader.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -185,9 +185,8 @@ test("getOnly lets a GET to Graph through and refuses anything else before it is
   assert.equal(sent.length, 2, "only the two GETs reached the network");
 });
 
-test("the read commands run behind getOnly, so a later edit that writes fails instead of sending", () => {
-  const source = readFileSync(join(here, "cli.js"), "utf8");
-  assert.match(source, /globalThis\.fetch = reader\.getOnly\(globalThis\.fetch\)/);
+// That cli.js puts every read command behind getOnly is shown by running it: src/cli.test.ts.
+test("the reader names no write method", () => {
   const reader = readFileSync(join(here, "reader.js"), "utf8");
   assert.doesNotMatch(reader, /method:\s*["'](POST|PATCH|PUT|DELETE)/i);
 });
@@ -420,6 +419,28 @@ test("an image over 15 MB is refused: by its stated size before a byte is read, 
   assert.ok(streamed.pulls() <= 17, `stopped at the cap, not the end (${streamed.pulls()} chunks)`);
   const exact = await readMedia("/x/$value", async () => bytesAnswer([Buffer.concat([PNG, Buffer.alloc(MEDIA_MAX - PNG.length)])]).response);
   assert.equal(exact.data.length, MEDIA_MAX, "15 MB itself is fine");
+  // The cap as a number of its own, so a cap raised in reader.ts fails here instead of moving the tests with it.
+  const FIFTEEN_MB = 15 * 1024 * 1024;
+  assert.equal(MEDIA_MAX, FIFTEEN_MB);
+  const over = bytesAnswer([Buffer.concat([PNG, Buffer.alloc(FIFTEEN_MB + 1 - PNG.length)])]);
+  await assert.rejects(readMedia("/x/$value", async () => over.response), /too big/, "one byte over 15 MB, with no stated size");
+});
+
+test("sameConversation: the mail itself, or one with the same conversationId; a mail of another conversation, or one without, is not", async () => {
+  const asked: string[] = [];
+  const get = async (path: string, params?: Record<string, string>) => {
+    asked.push(`${path} ${params?.$select}`);
+    const conv: Record<string, unknown> = { "/me/messages/A%2Fref%3D": "conv-1", "/me/messages/B": "conv-1", "/me/messages/C": "conv-2", "/me/messages/D": undefined };
+    return { id: path, conversationId: conv[path] };
+  };
+  assert.equal(await sameConversation("A/ref=", "A/ref=", get), true);
+  assert.deepEqual(asked, [], "the mail itself costs no call");
+  assert.equal(await sameConversation("A/ref=", "B", get), true);
+  assert.deepEqual(asked, ["/me/messages/A%2Fref%3D conversationId", "/me/messages/B conversationId"]);
+  assert.equal(await sameConversation("A/ref=", "C", get), false);
+  assert.equal(await sameConversation("A/ref=", "D", get), false, "no conversationId is no match");
+  assert.equal(await sameConversation("D", "D2", async () => ({})), false, "two without one are not one conversation");
+  await assert.rejects(sameConversation("A/ref=", "B", async () => { throw new Error("Graph API 404: gone"); }), /Graph API 404/);
 });
 
 test("the image paths: each id is one encoded path segment", () => {
@@ -427,22 +448,24 @@ test("the image paths: each id is one encoded path segment", () => {
   assert.equal(attachmentPath("AAMk/x+y=", "AAMk/z="), "/me/messages/AAMk%2Fx%2By%3D/attachments/AAMk%2Fz%3D/$value");
 });
 
-test("media: ids checked and --out required before any token; a lapsed sign-in exits 3; it runs behind getOnly like every read", () => {
+test("media: ids, a mail's --ref and --out checked before any token; a lapsed sign-in exits 3", () => {
   const cache = mkdtempSync(join(tmpdir(), "msgraph-cli-"));
   const env = { PATH: process.env.PATH ?? "", HOME: cache, MSGRAPH_MCP_CLIENT_ID: "00000000-0000-0000-0000-000000000000", MSGRAPH_MCP_TENANT_ID: "organizations", MSGRAPH_MCP_CACHE_DIR: cache };
   const run = (...args: string[]) => spawnSync(process.execPath, [join(here, "cli.js"), ...args], { encoding: "utf8", env, timeout: 15_000 });
   const out = join(cache, "x.part");
   for (const args of [["media", "--chat", "19:abc@thread.v2", "--message", "1796400000000", "--content", HOSTED],
     ["media", "--chat", "19:abc@thread.v2", "--message", "../x", "--content", HOSTED, "--out", out],
-    ["media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "-x", "--out", out],
-    ["media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "AAMkATT1=", "--out", "relative.png"],
+    ["media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "-x", "--ref", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--out", out],
+    ["media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "AAMkATT1=", "--ref", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--out", "relative.png"],
+    ["media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "AAMkATT1=", "--out", out],
+    ["media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "AAMkATT1=", "--ref", "../x", "--out", out],
     ["media", "--out", out]]) {
     const r = run(...args);
     assert.equal(r.status, 1, `${args.join(" ")}: ${r.stdout}`);
     assert.equal(JSON.parse(r.stdout.trim().split("\n").pop()!).signIn, undefined, "refused before the sign-in is looked at");
   }
-  const r = run("media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "AAMkATT1=", "--out", out);
+  assert.match(run("media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "AAMkATT1=", "--out", out).stdout, /--ref is required/);
+  const r = run("media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "AAMkATT1=", "--ref", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--out", out);
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.equal(existsSync(out), false, "no file without bytes");
-  assert.match(readFileSync(join(here, "cli.js"), "utf8"), /const READS = new Set\(\[[^\]]*"media"/);
 });

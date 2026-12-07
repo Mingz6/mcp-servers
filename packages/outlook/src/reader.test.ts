@@ -286,6 +286,14 @@ test("an attached image over 15 MB is refused: by its stated size before a byte 
   const streamed = bytesGraph([Buffer.concat([PNG, mb]), ...Array.from({ length: 30 }, () => mb)]);
   await assert.rejects(createReader({ fetch: streamed.fetch, token: async () => "tok", retryMs: 1 }).readMedia(MAIL_ID, "AQMkATT1="), /too big/);
   assert.ok(streamed.pulls() <= 17, `stopped at the cap (${streamed.pulls()} chunks)`);
+  // The cap as a number of its own, so a cap raised in reader.ts fails here instead of moving the tests with it.
+  const FIFTEEN_MB = 15 * 1024 * 1024;
+  assert.equal(MEDIA_MAX, FIFTEEN_MB);
+  const over = bytesGraph([Buffer.concat([PNG, Buffer.alloc(FIFTEEN_MB + 1 - PNG.length)])]);
+  await assert.rejects(createReader({ fetch: over.fetch, token: async () => "tok", retryMs: 1 }).readMedia(MAIL_ID, "AQMkATT1="), /too big/, "one byte over, no stated size");
+  const exact = bytesGraph([Buffer.concat([PNG, Buffer.alloc(FIFTEEN_MB - PNG.length)])]);
+  const got = await createReader({ fetch: exact.fetch, token: async () => "tok", retryMs: 1 }).readMedia(MAIL_ID, "AQMkATT1=");
+  assert.equal(got.data.length, FIFTEEN_MB, "15 MB itself is fine");
 });
 
 test("media: ids checked and --out required before any token; a lapsed sign-in exits 3 and writes no file", () => {
@@ -293,13 +301,61 @@ test("media: ids checked and --out required before any token; a lapsed sign-in e
   const env = { PATH: process.env.PATH ?? "", HOME: cache, OUTLOOK_MCP_CLIENT_ID: "00000000-0000-0000-0000-000000000000", OUTLOOK_MCP_TENANT_ID: "consumers", OUTLOOK_MCP_CACHE_DIR: cache };
   const run = (...args: string[]) => spawnSync(process.execPath, [join(here, "cli.js"), ...args], { encoding: "utf8", env, timeout: 15_000 });
   const out = join(cache, "x.part");
-  for (const args of [["media", "--message", MAIL_ID, "--attachment", "AQMkATT1="], ["media", "--message", "short", "--attachment", "AQMkATT1=", "--out", out],
-    ["media", "--message", MAIL_ID, "--attachment", "../x", "--out", out], ["media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--out", "rel.png"]]) {
+  for (const args of [["media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--ref", MAIL_ID], ["media", "--message", "short", "--attachment", "AQMkATT1=", "--ref", MAIL_ID, "--out", out],
+    ["media", "--message", MAIL_ID, "--attachment", "../x", "--ref", MAIL_ID, "--out", out], ["media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--ref", MAIL_ID, "--out", "rel.png"],
+    ["media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--out", out], ["media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--ref", "../x", "--out", out]]) {
     const r = run(...args);
     assert.equal(r.status, 1, `${args.join(" ")}: ${r.stdout}`);
     assert.equal(JSON.parse(r.stdout.trim().split("\n").pop()!).signIn, undefined);
   }
-  const r = run("media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--out", out);
+  assert.match(run("media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--out", out).stdout, /--ref is required/);
+  const r = run("media", "--message", MAIL_ID, "--attachment", "AQMkATT1=", "--ref", MAIL_ID, "--out", out);
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.equal(existsSync(out), false);
+});
+
+test("sameConversation: the mail itself, or one with the same conversationId; a mail of another conversation, or one without, is not", async () => {
+  const { fetch, calls } = fakeGraph((u) => {
+    const conv: Record<string, string> = { [`/v1.0/me/messages/${encodeURIComponent(MAIL_ID)}`]: "conv-1", "/v1.0/me/messages/B": "conv-1", "/v1.0/me/messages/C": "conv-2" };
+    return { body: { conversationId: conv[u.pathname] } };
+  });
+  const reader = createReader({ fetch, token: async () => "tok", retryMs: 1 });
+  assert.equal(await reader.sameConversation(MAIL_ID, MAIL_ID), true);
+  assert.equal(calls.length, 0, "the mail itself costs no call");
+  assert.equal(await reader.sameConversation(MAIL_ID, "B"), true);
+  assert.deepEqual(calls.map((c) => [c.method, c.url.pathname, c.url.searchParams.get("$select")]),
+    [["GET", `/v1.0/me/messages/${encodeURIComponent(MAIL_ID)}`, "conversationId"], ["GET", "/v1.0/me/messages/B", "conversationId"]]);
+  assert.equal(await reader.sameConversation(MAIL_ID, "C"), false);
+  assert.equal(await reader.sameConversation(MAIL_ID, "D"), false, "no conversationId is no match");
+  assert.equal(await reader.sameConversation("D", "E"), false, "two without one are not one conversation");
+  const gone = fakeGraph(() => ({ status: 404, body: { error: { code: "ErrorItemNotFound" } } }));
+  await assert.rejects(createReader({ fetch: gone.fetch, token: async () => "tok", retryMs: 1 }).sameConversation(MAIL_ID, "B"), /Graph API 404/);
+});
+
+test("every request of every read goes through readOnlyFetch: what reaches the network carries its frozen GET", async () => {
+  const seen: { path: string; method: string; frozen: boolean }[] = [];
+  const fetch: Fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    seen.push({ path: u.pathname, method: String(init.method), frozen: Object.isFrozen(init) && Object.isFrozen(init.headers) });
+    if (u.pathname.endsWith("/$value")) return new Response(PNG);
+    const body = u.pathname.endsWith("/attachments")
+      ? { value: [{ id: "AQMkATT1=", name: "a.png", contentType: "image/png", size: 10 }] }
+      : { ...mail(MAIL_ID, "conv-1", "2026-12-04T11:00:00Z", { hasAttachments: true }), mail: "me@example.test", value: [mail(MAIL_ID, "conv-1", "2026-12-04T11:00:00Z", { hasAttachments: true })] };
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+  };
+  const reader = createReader({ fetch, token: async () => "tok", retryMs: 1 });
+  await reader.listThreads();
+  await reader.readMailThread(MAIL_ID);
+  await reader.searchMail("Sample Co");
+  await reader.readMedia(MAIL_ID, "AQMkATT1=");
+  assert.equal(await reader.sameConversation(MAIL_ID, "AQMkOtherMail0000000000="), true);
+  const paths = new Set(seen.map((s) => s.path));
+  for (const path of ["/v1.0/me/mailFolders/inbox/messages", "/v1.0/me", `/v1.0/me/messages/${encodeURIComponent(MAIL_ID)}`, "/v1.0/me/messages",
+    `/v1.0/me/messages/${encodeURIComponent(MAIL_ID)}/attachments`, `/v1.0/me/messages/${encodeURIComponent(MAIL_ID)}/attachments/AQMkATT1%3D/$value`, "/v1.0/me/messages/AQMkOtherMail0000000000%3D"]) {
+    assert.ok(paths.has(path), `${path} was read`);
+  }
+  for (const s of seen) {
+    assert.equal(s.method, "GET", s.path);
+    assert.equal(s.frozen, true, `${s.path} came through readOnlyFetch`);
+  }
 });

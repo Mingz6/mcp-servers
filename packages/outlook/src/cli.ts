@@ -12,7 +12,9 @@
 //   cli.js threads [--mails N]          the inbox, one row per conversation (the newest 40, from N mails, 80 usual)
 //   cli.js mail-thread --message-id ID  the conversation one mail belongs to, oldest first, with file names
 //   cli.js search-mail --q Q [--top N]  Outlook's own search for Q (2 to 80 characters), previews only
-//   cli.js media --message M --attachment A --out FILE
+//   cli.js media --message M --attachment A --ref R --out FILE
+//                                       only when M is R or in R's conversation (R: the mail the thread was opened from;
+//                                       else "not in this conversation", refused):
 //                                       one image attached to a mail (inline ones too), written to FILE (a new file,
 //                                       only he can read it) when its first bytes say PNG, JPEG, GIF or WebP and it is
 //                                       at most 15 MB; prints {mime, bytes}
@@ -107,7 +109,10 @@ async function main(): Promise<void> {
       const file = isAbsolute(need("out")) ? need("out") : out({ ok: false, error: "--out must be an absolute path" }, 1);
       const message = id("message", MEDIA_IDS.mail);
       const attachment = id("attachment", MEDIA_IDS.attachment);
+      // The mail the page's thread was opened from: a picture is read only from that conversation.
+      const ref = id("ref", MEDIA_IDS.mail);
       try {
+        if (!(await reader.sameConversation(ref, message))) throw new MediaRefused("not in this conversation");
         const { mime, data } = await reader.readMedia(message, attachment);
         // A new file only ("wx": never through a link someone left at that name), readable by him alone.
         writeFileSync(file, data, { flag: "wx", mode: 0o600 });

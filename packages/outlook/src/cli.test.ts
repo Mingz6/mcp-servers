@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -123,6 +123,42 @@ test("the fake Graph address is refused unless it is http://127.0.0.1:PORT, befo
       assert.equal(out.signIn, undefined, base);
     }
     assert.equal(graph.seen.length, 0);
+  } finally {
+    await graph.close();
+  }
+});
+
+test("media: a picture of the conversation --ref names is written; one of another conversation is refused before its bytes are asked for", async () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  // A media id is 20 characters or more, like a real mail id.
+  const REF = "AAMkAGI2TG93AAA-0000000=";
+  const SAME = "AAMkAGI2TG93BBB-0000000=";
+  const OTHER = "AAMkAGI2TG93CCC-0000000=";
+  const conv: Record<string, string> = { [REF]: "conv-1", [SAME]: "conv-1", [OTHER]: "conv-2" };
+  const graph = await fakeGraph((path, res) => {
+    if (path.endsWith("/$value")) {
+      res.writeHead(200, { "content-type": "image/png" });
+      return res.end(PNG);
+    }
+    const id = decodeURIComponent(path.replace(/^\/v1\.0\/me\/messages\//, ""));
+    if (conv[id]) return json(res, { id, conversationId: conv[id] });
+    json(res, { error: { code: "NotFound" } }, 404);
+  });
+  const dir = mkdtempSync(join(tmpdir(), "outlook-media-"));
+  try {
+    const ok = await cli(["media", "--message", SAME, "--attachment", "AQMkATT1=", "--ref", REF, "--out", join(dir, "same.png")], { OUTLOOK_HQ_GRAPH_BASE: graph.base });
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+    assert.deepEqual(JSON.parse(ok.stdout), { ok: true, mime: "image/png", bytes: PNG.length });
+    assert.deepEqual(readFileSync(join(dir, "same.png")), PNG);
+    assert.equal(graph.seen.filter((s) => s.path.endsWith("/$value")).length, 1);
+
+    graph.seen.length = 0;
+    const other = await cli(["media", "--message", OTHER, "--attachment", "AQMkATT1=", "--ref", REF, "--out", join(dir, "other.png")], { OUTLOOK_HQ_GRAPH_BASE: graph.base });
+    assert.equal(other.code, 1, other.stdout + other.stderr);
+    assert.deepEqual(JSON.parse(other.stdout), { ok: false, error: "not in this conversation", refused: true });
+    assert.deepEqual(graph.seen.map((s) => [s.method, s.path]).sort(), [["GET", `/v1.0/me/messages/${encodeURIComponent(REF)}`], ["GET", `/v1.0/me/messages/${encodeURIComponent(OTHER)}`]].sort(),
+      "the two conversation lookups, never the picture");
+    assert.equal(existsSync(join(dir, "other.png")), false);
   } finally {
     await graph.close();
   }

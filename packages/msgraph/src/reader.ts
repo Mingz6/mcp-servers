@@ -632,3 +632,17 @@ export const attachmentPath = (messageId: string, attachmentId: string) => `/me/
 
 /** The ids `media` takes, as the reader made them. */
 export const MEDIA_IDS = { teamsMessage: TEAMS_MESSAGE_ID, content: PART_ID, mail: MAIL_ID, attachment: ATTACHMENT_ID };
+
+/**
+ * Whether a mail belongs to the conversation the page shows, named by `ref` (the mail the thread was opened from): the
+ * same mail, or both carry one conversationId. Without this a caller could read a picture from any mail in the box.
+ */
+export async function sameConversation(ref: string, messageId: string, get: Get = graphFetch): Promise<boolean> {
+  if (ref === messageId) return true;
+  const conversation = async (id: string) => {
+    const mail = await get(`/me/messages/${segment(id)}`, { $select: "conversationId" });
+    return typeof mail?.conversationId === "string" ? mail.conversationId : "";
+  };
+  const [a, b] = await Promise.all([conversation(ref), conversation(messageId)]);
+  return a !== "" && a === b;
+}

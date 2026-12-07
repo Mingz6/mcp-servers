@@ -49,7 +49,9 @@ export function readOnlyFetch(fetchImpl: Fetch): Fetch {
     if (method !== "GET") return Promise.reject(new Error(`read-only: ${method} refused`));
     if (init.body !== undefined && init.body !== null) return Promise.reject(new Error("read-only: a request with a body refused"));
     if (!String(url).startsWith(`${GRAPH_BASE}/`)) return Promise.reject(new Error("read-only: only Graph is read"));
-    return fetchImpl(String(url), { method: "GET", headers: init.headers });
+    // Frozen, so nothing between this check and the network (the cli's local-Graph hop, a later wrapper) can turn
+    // the GET into a write; a test also tells by it that a request came through here.
+    return fetchImpl(String(url), Object.freeze({ method: "GET", headers: Object.freeze({ ...init.headers }) }));
   };
 }
 
@@ -409,7 +411,21 @@ export function createReader(deps: ReaderDeps) {
     return { mime, data };
   }
 
-  return { listThreads, readMailThread, searchMail, readMedia };
+  /**
+   * Whether a mail belongs to the conversation the page shows, named by `ref` (the mail the thread was opened from): the
+   * same mail, or both carry one conversationId. Without this a caller could read a picture from any mail in the box.
+   */
+  async function sameConversation(ref: string, messageId: string): Promise<boolean> {
+    if (ref === messageId) return true;
+    const conversation = async (id: string) => {
+      const mail = await graphGet(`/me/messages/${encodeURIComponent(id)}`, { $select: "conversationId" });
+      return typeof mail?.conversationId === "string" ? mail.conversationId : "";
+    };
+    const [a, b] = await Promise.all([conversation(ref), conversation(messageId)]);
+    return a !== "" && a === b;
+  }
+
+  return { listThreads, readMailThread, searchMail, readMedia, sameConversation };
 }
 
 // --- one image, for the conversation page ---------------------------------------------------------------------------

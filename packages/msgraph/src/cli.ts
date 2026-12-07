@@ -18,7 +18,9 @@
 //                                              Q in the newest N messages of the newest N chats, newest first
 //   cli.js search-mail --q Q [--top N]         Outlook's own search for Q, previews only
 //   cli.js media --chat ID --message M --content C --out FILE    one picture of a Teams message
-//   cli.js media --message M --attachment A --out FILE           one image attached to a mail (inline ones too)
+//   cli.js media --message M --attachment A --ref R --out FILE   one image attached to a mail (inline ones too), only
+//                                              when M is R or in R's conversation (R: the mail the thread was opened
+//                                              from; else "not in this conversation", refused)
 //                                              written to FILE (a new file, only he can read it) when its first bytes
 //                                              say PNG, JPEG, GIF or WebP and it is at most 15 MB; prints {mime, bytes}
 
@@ -88,10 +90,14 @@ async function main(): Promise<void> {
       const id = (key: string, shape: RegExp) => (shape.test(need(key)) ? need(key) : out({ ok: false, error: `bad --${key}` }, 1));
       const file = isAbsolute(need("out")) ? need("out") : out({ ok: false, error: "--out must be an absolute path" }, 1);
       const S = reader.MEDIA_IDS;
-      const path = one("chat") !== undefined
+      const teams = one("chat") !== undefined;
+      const path = teams
         ? reader.hostedContentPath(need("chat"), id("message", S.teamsMessage), id("content", S.content))
         : reader.attachmentPath(id("message", S.mail), id("attachment", S.attachment));
+      // A Teams path holds its chat; a mail's does not, so --ref names the conversation the page shows.
+      const ref = teams ? "" : id("ref", S.mail);
       try {
+        if (!teams && !(await reader.sameConversation(ref, need("message")))) throw new reader.MediaRefused("not in this conversation");
         const { mime, data } = await reader.readMedia(path);
         // A new file only ("wx": never through a link someone left at that name), readable by him alone.
         writeFileSync(file, data, { flag: "wx", mode: 0o600 });
