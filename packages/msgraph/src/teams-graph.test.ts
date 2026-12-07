@@ -20,7 +20,7 @@ test("lists close on a blank line; no spacer next to a list, its own margin is t
 });
 
 // Outbox #519 (2026-11-23) showed two blank lines above and below its list. Messages typed in the Teams
-// client put a list straight after the paragraph (<p>x</p><ol>, Anthony 11-06 and 11-19, Limin 10-05).
+// client put a list straight after the paragraph (<p>x</p><ol>, seen on 10-05, 11-06 and 11-19).
 test("a blank line around a list adds no spacer, between paragraphs it still does", () => {
   assert.equal(
     markdownToHtml("Done.\n\n- @[A] one\n- @[B] two\n\nUpdated today.\n"),
@@ -41,9 +41,9 @@ test("text is escaped; links, bold and code still render", () => {
 });
 
 test("@[Name] survives the conversion and becomes a mention", () => {
-  const html = markdownToHtml("@[Jane Doe] two things.\n");
-  const { content, mentions } = applyMentions(html, [{ id: "u1", displayName: "Jane Doe" }]);
-  assert.equal(content, '<p><at id="0">Jane Doe</at> two things.</p>');
+  const html = markdownToHtml("@[Avery Stone] two things.\n");
+  const { content, mentions } = applyMentions(html, [{ id: "u1", displayName: "Avery Stone" }]);
+  assert.equal(content, '<p><at id="0">Avery Stone</at> two things.</p>');
   assert.equal(mentions.length, 1);
 });
 
