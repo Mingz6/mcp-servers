@@ -2,6 +2,25 @@ import { getAccessToken } from "./auth.js";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 
+/**
+ * Graph's Retry-After (seconds, or an HTTP date) in milliseconds; undefined when it gives no usable value.
+ * Only a date ending in GMT counts: Date.parse alone reads "7.5" or "-3" as a date in 2001.
+ */
+export function retryAfterMs(header: string | null, now = Date.now()): number | undefined {
+  const value = header?.trim() ?? "";
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = /GMT$/.test(value) ? Date.parse(value) : NaN;
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
+
+/** The error for a refused Graph call. A throttled or busy answer carries how long Graph asked us to wait. */
+export async function graphError(response: Response): Promise<Error & { retryAfterMs?: number }> {
+  const body = await response.text();
+  return Object.assign(new Error(`Graph API ${response.status}: ${body}`), {
+    retryAfterMs: retryAfterMs(response.headers.get("retry-after")),
+  });
+}
+
 export async function graphFetch(
   path: string,
   params?: Record<string, string>,
@@ -23,10 +42,7 @@ export async function graphFetch(
     },
   });
 
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Graph API ${response.status}: ${body}`);
-  }
+  if (!response.ok) throw await graphError(response);
 
   const text = await response.text();
   try {

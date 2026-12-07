@@ -125,16 +125,17 @@ test("a conversation reads oldest first, and a mail he sent himself (in two fold
   assert.deepEqual(rows.map((r) => r.id), ["a", "b", "c"]);
 });
 
-test("a throttled or busy Graph answer is tried once more; any other error, and a second refusal, is not", async () => {
-  const answers = (list: (string | Error)[]) => {
-    let calls = 0;
-    const run = async () => {
-      const next = list[calls++];
-      if (next instanceof Error) throw next;
-      return next;
-    };
-    return { run, calls: () => calls };
+const answers = (list: (string | Error)[]) => {
+  let calls = 0;
+  const run = async () => {
+    const next = list[calls++];
+    if (next instanceof Error) throw next;
+    return next;
   };
+  return { run, calls: () => calls };
+};
+
+test("a throttled or busy Graph answer is tried once more; any other error, and a second refusal, is not", async () => {
   const throttled = answers([new Error('Graph API 429: {"error":{"code":"TooManyRequests"}}'), "ok"]);
   assert.equal(await withRetry(throttled.run, 1), "ok");
   assert.equal(throttled.calls(), 2);
@@ -468,4 +469,21 @@ test("media: ids, a mail's --ref and --out checked before any token; a lapsed si
   const r = run("media", "--message", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--attachment", "AAMkATT1=", "--ref", "AAMkAGI2TG93AAA-_abcdefghijklmnop=", "--out", out);
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.equal(existsSync(out), false, "no file without bytes");
+});
+
+// Graph's throttling guidance: wait the Retry-After seconds, because a call made while throttled still counts
+// against the limit (learn.microsoft.com/graph/throttling). The 2026-12-04 chat list 429 cleared within 20 s.
+test("a throttled read waits as long as Graph's Retry-After asks, and skips a retry it could not wait for", async () => {
+  const throttled = (retryAfterMs: number) =>
+    Object.assign(new Error('Graph API 429: {"error":{"code":"TooManyRequests"}}'), { retryAfterMs });
+  const asked = answers([throttled(400), "ok"]);
+  const start = Date.now();
+  assert.equal(await withRetry(asked.run, 1), "ok");
+  assert.ok(Date.now() - start >= 390, `retried after ${Date.now() - start} ms, Graph asked for 400`);
+  assert.equal(asked.calls(), 2);
+  const tooLong = answers([throttled(60_000), "never"]);
+  const before = Date.now();
+  await assert.rejects(withRetry(tooLong.run, 1), /429/);
+  assert.equal(tooLong.calls(), 1);
+  assert.ok(Date.now() - before < 1000, "a wait past the read's limit is not started");
 });

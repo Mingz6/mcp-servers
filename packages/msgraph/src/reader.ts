@@ -23,17 +23,23 @@ const IMAGE_NAME = "图片";
 const DELETED = "[已删除]";
 const NO_TEXT = "[没有正文]";
 const RETRY_MS = 3000;
+// cli.ts gives a read 20 s in all; a longer wait would be cut off there with no answer at all.
+const MAX_RETRY_WAIT_MS = 10_000;
 
 /**
  * Graph answers "too many requests" (429) or "busy" (503, 504) now and then, more so when the Mini's scanner and a
- * message list read the same account. One more try after a short wait; anything else, and a second refusal, is the error.
+ * message list read the same account. One more try, after the wait Graph's Retry-After asks for (a call made while
+ * throttled still counts against the limit), or a short one when it gives none. A wait longer than the read can
+ * afford, anything else, and a second refusal, is the error.
  */
 export async function withRetry<T>(run: () => Promise<T>, waitMs = RETRY_MS): Promise<T> {
   try {
     return await run();
   } catch (err) {
     if (!/^Graph API (429|503|504)\b/.test(String((err as Error)?.message))) throw err;
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    const wait = (err as { retryAfterMs?: number }).retryAfterMs ?? waitMs;
+    if (wait > MAX_RETRY_WAIT_MS) throw err;
+    await new Promise((resolve) => setTimeout(resolve, wait));
     return run();
   }
 }
