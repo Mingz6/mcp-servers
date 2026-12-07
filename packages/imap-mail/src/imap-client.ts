@@ -102,6 +102,8 @@ async function withClient<T>(fn: (client: ImapFlow) => Promise<T>): Promise<T> {
   try {
     await client.connect();
   } catch (err) {
+    // A refused login leaves imapflow's socket open; close it, or every failed call holds a connection until exit.
+    client.close();
     if (isAuthFailure(err)) {
       throw new Error(
         `Could not sign in to ${label} (${user}) via IMAP — server said: "${err.response || err.message}"` +

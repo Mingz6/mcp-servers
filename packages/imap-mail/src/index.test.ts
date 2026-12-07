@@ -122,6 +122,11 @@ class FakeImap {
     }));
   }
 
+  /** Connections a client still holds open */
+  openConnections(): number {
+    return this.sockets.size;
+  }
+
   stop(): Promise<void> {
     for (const s of this.sockets) s.destroy();
     return new Promise((resolve) => this.server.close(() => resolve()));
@@ -923,6 +928,21 @@ test("wrong password and a closed port give clear errors", async () => {
     assert.match(r.text, /Could not connect to Fake/);
   } finally {
     await closed.client.close();
+  }
+});
+
+test("a failed login closes its connection while the server keeps running", async () => {
+  // Left open, each wrong-password call held a connection to the mail server until the server process exited.
+  fake.reset();
+  const s = await start({ IMAP_MCP_PASSWORD: "nope" });
+  try {
+    for (let n = 0; n < 3; n++) assert.match((await call(s.client, "imap_inbox", {})).text, /Could not sign in to Fake/);
+    const until = Date.now() + 1000;
+    while (fake.openConnections() > 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fake.openConnections(), 0, "connections still open after a failed login");
+    assert.match((await call(s.client, "imap_search", { query: "x" })).text, /Could not sign in to Fake/, "the server still answers");
+  } finally {
+    await s.client.close();
   }
 });
 
