@@ -6,6 +6,11 @@ import { basename, extname, join, sep } from "node:path";
 const NAME_BYTES = 200;
 const EXT_BYTES = 16;
 const FALLBACK_NAME = "attachment";
+// Marks kept after one letter. Real writing puts at most about 5 on one letter (Tibetan stacks, pointed Hebrew); APFS
+// refuses a name with 32 marks in a row (EILSEQ), and Unicode's stream-safe form stops at 30. 8, plus the 3 at most
+// that decomposing the letter adds, stays far below both, and a "Zalgo" name of stacked marks still saves.
+const MAX_MARKS = 8;
+const EXTRA_MARKS = new RegExp(`(\\p{M}{${MAX_MARKS}})\\p{M}+`, "gu");
 
 /** Bytes a name takes on disk in either Unicode form: HFS+ stores names decomposed, so "한" takes 9 bytes, not 3. */
 const nameBytes = (s: string) => Math.max(Buffer.byteLength(s), Buffer.byteLength(s.normalize("NFD")));
@@ -22,7 +27,8 @@ const EMPTY = /^[._]*$/;
  *
  * No leading dot, space or hyphen, so ".." can't name a folder, ".x" can't hide and "-rf" can't pass for an option.
  * Composed (NFC) form, so the two spellings of "Café" give one name; `saveAttachment` gives every save its own folder,
- * so one name never overwrites another file. At most 200 bytes in either form, cut before the extension.
+ * so one name never overwrites another file. At most 200 bytes in either form, cut before the extension, and at most
+ * 8 marks on one letter.
  */
 export function fileName(name: string): string {
   const clean = name
@@ -30,7 +36,8 @@ export function fileName(name: string): string {
     .replace(/^[\s.-]+/u, "")
     // trimEnd, not /\s+$/: the regex tries again at every blank of a run inside the name, 50 seconds for 300,000.
     .trimEnd()
-    .replace(/[^\p{L}\p{N}\p{M}._-]/gu, "_");
+    .replace(/[^\p{L}\p{N}\p{M}._-]/gu, "_")
+    .replace(EXTRA_MARKS, "$1");
   if (EMPTY.test(clean)) return FALLBACK_NAME;
   if (nameBytes(clean) <= NAME_BYTES) return clean;
   const ext = nameBytes(extname(clean)) <= EXT_BYTES ? extname(clean) : "";

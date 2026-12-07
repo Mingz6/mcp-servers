@@ -128,6 +128,30 @@ test("a long run of blanks inside a name is cleaned in one pass", () => {
   }
 });
 
+test("a letter keeps at most 8 marks, so the file system takes the name, and real writing keeps all of its marks", async () => {
+  // APFS refuses a name with 32 or more combining marks in a row (EILSEQ): a "Zalgo" name could not be saved at all.
+  const names = [
+    "invoice" + "́".repeat(32) + ".pdf",
+    "Zalgo" + Array.from({ length: 40 }, (_, i) => String.fromCharCode(0x300 + (i % 3))).join("") + ".pdf",
+    "x" + "́".repeat(100_000) + ".pdf",
+  ];
+  for (const name of names) {
+    const out = fileName(name);
+    const longest = Math.max(...(out.match(/\p{M}+/gu) ?? [""]).map((run) => Array.from(run).length));
+    assert.ok(longest <= 8, `${longest} marks in a row`);
+    assert.ok(out.endsWith(".pdf"), out);
+    assert.equal(readFileSync(await saveAttachment("marks-test", name, Buffer.from("ok")), "utf8"), "ok");
+  }
+  for (const name of [
+    "Tiếng_Việt.pdf",
+    "हिन्दी_ज़ीं.pdf",
+    "བསྒྲུབས_ཀྵྨྱཱ.pdf", // Tibetan stacks, up to 4 marks
+    "שָּׁלוֹם.pdf", // pointed Hebrew, 3 marks on the first letter
+  ]) {
+    assert.equal(fileName(name), name.normalize("NFC"));
+  }
+});
+
 test("two spellings of one name give one file name, and two saves of it never share a path", async () => {
   const composed = "Café résumé.pdf".normalize("NFC");
   const decomposed = composed.normalize("NFD");
