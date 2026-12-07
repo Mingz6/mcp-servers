@@ -21,7 +21,8 @@ Browse, search, and interact with xiaohongshu.com via headless browser automatio
 
 ```bash
 chmod +x run.sh
-./run.sh  # Creates venv, installs deps, installs Chromium
+./run.sh  # creates .venv and installs requirements.txt, again whenever that file changes
+.venv/bin/python -m playwright install chromium  # once: run.sh does not install the browser
 ```
 
 ## MCP Config
