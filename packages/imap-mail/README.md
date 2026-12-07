@@ -14,7 +14,7 @@ package instead (Graph API — richer and no password handling required).
 | `imap_search` | Search by keyword across subject, sender, body |
 | `imap_read` | Read full email content by UID |
 | `imap_attachments` | List attachments on a message, each under the name a download saves it as |
-| `imap_download_attachment` | Download an attachment to its own folder under the temp dir (`imap-mail-attachments/<uid>-<index>-*/`), so two files with the same name never overwrite each other |
+| `imap_download_attachment` | Download an attachment to its own folder under the temp dir (`imap-mail-attachments/<random>/`), so two files with the same name never overwrite each other |
 | `imap_mark_read` | Mark messages as read by UID; says which UIDs were not found |
 
 Lists show the newest mail first. A mail with a missing or broken `Date` header shows when the
