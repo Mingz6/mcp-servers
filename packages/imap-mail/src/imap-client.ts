@@ -178,10 +178,18 @@ export function checkSearch(uids: number[] | false | undefined, what: string): n
 }
 
 // Servers answer FETCH in mailbox order whatever order the UIDs were asked in: put the newest first.
+// Called with the UIDs a search just found, so no rows back is never "no mail": imapflow's fetch() returns nothing when
+// the mailbox is gone (the connection closed), and a server returns nothing for mail deleted since the search.
 async function fetchNewestFirst(client: ImapFlow, uids: number[]): Promise<MailSummary[]> {
   const results: MailSummary[] = [];
   for await (const msg of client.fetch(uids, SUMMARY_QUERY, { uid: true })) {
     results.push(summarize(msg));
+  }
+  if (results.length === 0) {
+    throw new Error(
+      `The search found ${uids.length} email${uids.length === 1 ? "" : "s"} but the server returned none of them: ` +
+        `the connection closed or they were deleted just now. Try again.`
+    );
   }
   return results.sort((a, b) => b.uid - a.uid);
 }

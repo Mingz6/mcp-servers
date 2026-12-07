@@ -98,6 +98,8 @@ class FakeImap {
   resetOn: RegExp | null = null;
   /** Answer NO when a command matches (a server-side failure, a read-only mailbox) */
   refuseOn: RegExp | null = null;
+  /** Delete every mail when a command matches, before answering it (another client emptying the mailbox mid-call) */
+  expungeOn: RegExp | null = null;
   port = 0;
   private server: net.Server;
   private sockets = new Set<net.Socket>();
@@ -147,6 +149,7 @@ class FakeImap {
     this.logins = 0;
     this.resetOn = null;
     this.refuseOn = null;
+    this.expungeOn = null;
   }
 
   private session(sock: tls.TLSSocket, raw: net.Socket) {
@@ -167,6 +170,7 @@ class FakeImap {
         sock.write(`${text.split(" ")[0]} NO [SERVERBUG] refused by test\r\n`);
         return;
       }
+      if (this.expungeOn?.test(text)) this.messages = [];
       const toks = tokenize(segs);
       const tag = toks[0] as string;
       let cmd = String(toks[1]).toUpperCase();
@@ -844,6 +848,25 @@ test("a server that refuses SEARCH or STORE is reported, not shown as no mail or
     const m = await call(s.client, "imap_mark_read", { uids: [uid] });
     assert.equal(m.isError, true, m.text);
     assert.equal(fake.messages[0].flags.has("\\Seen"), false);
+  } finally {
+    await s.client.close();
+  }
+});
+
+test("inbox, search: mail the search found but the fetch did not return is an error, not an empty inbox", async () => {
+  fake.reset();
+  const s = await start();
+  try {
+    for (const [tool, args] of [["imap_inbox", {}], ["imap_search", { query: "gone" }]] as const) {
+      fake.messages = [];
+      fake.add(mail({ subject: "gone" }));
+      fake.expungeOn = /\bFETCH\b/;
+      const r = await call(s.client, tool, args);
+      fake.expungeOn = null;
+      assert.equal(r.isError, true, `${tool}: ${r.text}`);
+      assert.doesNotMatch(r.text, /Inbox is empty|No emails found/, `${tool}: ${r.text}`);
+      assert.match(r.text, /try again/i, `${tool}: ${r.text}`);
+    }
   } finally {
     await s.client.close();
   }
