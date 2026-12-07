@@ -42,7 +42,8 @@ export interface MailAttachment {
 // An mcp.json value like "${GMAIL_APP_PASSWORD}" (Claude Code) or "${env:GMAIL_APP_PASSWORD}" (VS Code) whose
 // variable was unset reaches this process as that literal text. Sent as the password it fails as "Invalid
 // credentials", which reads like a revoked app password. Only the variable's name is returned, never the value.
-const PLACEHOLDER = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}/;
+// The whole value has to be the placeholder: a password may hold "${x}" in its middle, and is sent as it is.
+const PLACEHOLDER = /^\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
 function unexpandedVariable(value: string | undefined): string | null {
   return PLACEHOLDER.exec(value ?? "")?.[1] ?? null;

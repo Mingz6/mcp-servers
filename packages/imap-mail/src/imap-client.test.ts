@@ -74,6 +74,24 @@ test("a real password still goes to the server", async () => {
   }
 });
 
+test("a password with ${x} inside it is a password, not a placeholder, and no part of it is printed", async () => {
+  // Only a whole value of ${NAME} is a placeholder. Matched anywhere, this password was never sent and the error
+  // named "dor_4x", a piece of it, as an unset variable.
+  const { server, port, knocks } = await knockCounter();
+  try {
+    await withEnv(account(port, "Tr0ub${dor_4x}&3"), async () => {
+      await assert.rejects(listInbox(1, false), (err: Error) => {
+        assert.match(err.message, /Could not connect to Gmail/);
+        for (const part of ["Tr0ub", "dor_4x", "&3", "${"]) assert.ok(!err.message.includes(part), `"${part}" in: ${err.message}`);
+        return true;
+      });
+    });
+    assert.equal(knocks(), 1, "the password never reached the server");
+  } finally {
+    server.close();
+  }
+});
+
 test("a missing password is still reported as missing", async () => {
   await withEnv(account(1, undefined), async () => {
     await assert.rejects(listInbox(1, false), /Missing env var\(s\): IMAP_MCP_PASSWORD/);
