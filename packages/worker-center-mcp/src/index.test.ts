@@ -221,6 +221,24 @@ test("an endless query ending in a comment returns the cap and the server keeps 
   });
 });
 
+// Not fixed yet. An aggregate over an endless query never hands back its first row, so the row cap never gets a say,
+// and better-sqlite3 has no query timeout: the server spins at full CPU and every later call times out until the
+// process is killed. A fix runs the query in a worker thread that is ended at a deadline.
+test(
+  "an aggregate over an endless query is stopped, and the server keeps answering",
+  { todo: "worker_query has no query timeout; the server hangs", timeout: 20_000 },
+  async () => {
+    await withServer(setup(), async (call) => {
+      const r = await call("worker_query", {
+        sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n",
+      });
+      assert.equal(r.isError, true, r.text);
+      const next = await call("worker_status", { limit: 1 });
+      assert.equal(next.isError, false, next.text);
+    });
+  }
+);
+
 // ─── worker_query: what counts as a read ──────────────────────────────────────
 
 test("worker_query runs reads that only mention a blocked word", async () => {
