@@ -473,11 +473,28 @@ def _write_chat(title: str, messages: list[dict], captured_at: str, replace: boo
     _save_chat_files(chats / slug, title, tidy(msgs, title), captured_at)
 
 
+def _replace_text(path: Path, text: str) -> None:
+    """Write a file whole or not at all: a temp file beside it (only he can read it), then renamed over the old one.
+    The panel's reader (brain scripts/hq-messages.py) reads latest.json and the transcripts while a capture runs; a
+    file rewritten in place can be caught empty or cut off, and the reader then took every unread count for read."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _save_chat_files(base: Path, title: str, msgs: list[dict], captured_at: str) -> None:
-    base.with_suffix(".json").write_text(json.dumps(msgs, ensure_ascii=False, indent=1), encoding="utf-8")
+    _replace_text(base.with_suffix(".json"), json.dumps(msgs, ensure_ascii=False, indent=1))
     lines = [f"# {title}", f"_captured {captured_at}, screenshot OCR_", ""]
     lines += [f"- [{m['t']}] {m['sender'] or '(system)'}: {m['text']}".replace("\n", " / ") for m in msgs]
-    base.with_suffix(".md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _replace_text(base.with_suffix(".md"), "\n".join(lines) + "\n")
 
 
 def retidy_saved() -> list[str]:
@@ -1071,8 +1088,8 @@ def save(snap: dict) -> dict:
     if chat["title"] and chat["messages"]:
         _write_chat(chat["title"], chat["messages"], snap["captured_at"])
     snap = {k: v for k, v in snap.items() if k not in ("pane_fp", "rows")}
-    prev_path.write_text(json.dumps(snap, ensure_ascii=False, indent=1), encoding="utf-8")
-    (DATA_DIR / "latest.md").write_text(render(snap) + "\n", encoding="utf-8")
+    _replace_text(prev_path, json.dumps(snap, ensure_ascii=False, indent=1))
+    _replace_text(DATA_DIR / "latest.md", render(snap) + "\n")
     return {"new": new}
 
 

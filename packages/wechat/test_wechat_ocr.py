@@ -371,6 +371,37 @@ class StorageTests(DataDirCase):
         self.assertEqual(len(w.saved_chats("群聊")), 1)
         self.assertEqual(w.saved_chats("nobody"), [])
 
+    def test_save_replaces_its_files_whole_so_a_reader_never_meets_one_cut_off(self):
+        # The panel reads latest.json and the transcripts while a capture runs. A reader that opened a file just
+        # before a save keeps reading the whole old file; the path then names a new, whole one. No temp file stays.
+        rows = chat_list()
+        w.save(snap(rows))
+        files = [self.data_dir / "latest.json", self.data_dir / "latest.md", *sorted((self.data_dir / "chats").glob("*.*"))]
+        self.assertEqual(len(files), 4)
+        old = {p: p.read_text(encoding="utf-8") for p in files}
+        held = {p: (p.stat().st_ino, open(p, encoding="utf-8")) for p in files}
+        changed = [dict(r) for r in rows]
+        changed[2].update(time="10:05", preview="see you tomorrow")
+        w.save(snap(changed))
+        for p, (inode, f) in held.items():
+            with f:
+                self.assertEqual(f.read(), old[p], p.name)
+            self.assertNotEqual(p.stat().st_ino, inode, p.name)
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600, p.name)
+        self.assertIn("see you tomorrow", (self.data_dir / "latest.md").read_text(encoding="utf-8"))
+        self.assertEqual(json.loads((self.data_dir / "latest.json").read_text(encoding="utf-8"))["chat_list"][2]["time"], "10:05")
+        self.assertEqual([p.name for p in self.data_dir.rglob("*.tmp")], [])
+
+    def test_a_write_that_fails_leaves_the_old_file_and_no_temp(self):
+        w.save(snap(chat_list()))
+        latest = self.data_dir / "latest.json"
+        before = latest.read_text(encoding="utf-8")
+        with mock.patch.object(w.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                w._replace_text(latest, "{")
+        self.assertEqual(latest.read_text(encoding="utf-8"), before)
+        self.assertEqual([p.name for p in self.data_dir.rglob("*.tmp")], [])
+
     def test_history_window_and_chat_filter(self):
         w.save(snap(chat_list()))
         old = (datetime.now() - timedelta(days=30)).isoformat(timespec="seconds")
