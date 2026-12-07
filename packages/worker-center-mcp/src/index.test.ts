@@ -329,6 +329,13 @@ test("worker_query refuses every PRAGMA that sets something, and the connection 
       ";; PRAGMA busy_timeout = 4444",
       'pragma "busy_timeout" = 4321',
       "PRAGMA table_info(listings); PRAGMA busy_timeout = 5555",
+      // A setting behind an allowed read, or spelled with a schema or quotes the way an allowed read may be.
+      "PRAGMA table_info(listings) -- c\nPRAGMA busy_timeout = 6666",
+      "PRAGMA main . busy_timeout = 7777",
+      'PRAGMA "main"."busy_timeout" = 8888',
+      "PRAGMA [busy_timeout] = 9999",
+      "PRAGMA 'busy_timeout' = 1111",
+      "PRAGMA `threads` = 2",
     ]);
     assert.deepEqual(took, []);
   });
@@ -359,21 +366,51 @@ test("worker_query refuses a PRAGMA behind a vertical tab or a byte-order mark, 
   });
 });
 
+// The PRAGMAs that only describe the schema, in the spellings people write: a schema name, a quoted or bracketed
+// name, a comment after. Before this the refusal said table_info runs and then refused most ways of writing it.
+const SCHEMA_PRAGMAS = ["table_list", "table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"];
+
 test("worker_query still runs the reads the PRAGMA rule allows", async () => {
   await withServer(setup(), async (call) => {
     for (const [sql, expect] of [
       ["PRAGMA table_list", /listings/],
       ["pragma TABLE_INFO('listings');", /storage_gb/],
       ["/* the columns */ PRAGMA table_info(worker_runs)", /started_at/],
+      ["PRAGMA table_info(listings) -- the columns", /storage_gb/],
+      ["PRAGMA table_info(listings) /* c */", /storage_gb/],
+      ["PRAGMA table_info([listings])", /storage_gb/],
+      ["PRAGMA table_info(`listings`)", /storage_gb/],
+      ['PRAGMA table_info("listings")', /storage_gb/],
+      ["PRAGMA main.table_info(listings)", /storage_gb/],
+      ['PRAGMA "main" . "table_info" ( "listings" ) ;', /storage_gb/],
+      ["EXPLAIN PRAGMA main.table_info(listings)", /opcode/],
+      ["PRAGMA table_list(listings)", /listings/],
+      ["PRAGMA table_xinfo(listings)", /disappeared/],
+      ["PRAGMA index_list(price_history)", /sqlite_autoindex_price_history_1/],
+      ["PRAGMA index_info(sqlite_autoindex_price_history_1)", /product_key/],
+      ["PRAGMA index_xinfo(sqlite_autoindex_price_history_1)", /recorded_at/],
+      ["PRAGMA foreign_key_list(listings)", /No results/],
       ['EXPLAIN QUERY PLAN SELECT * FROM listings WHERE "price" > 0', /SCAN listings/],
       ["SELECT name FROM pragma_table_info('worker_runs')", /finished_at/],
       ["SELECT name FROM pragma_table_list WHERE name = 'listings'", /listings/],
+      ["SELECT * FROM pragma_user_version", /user_version/],
       ["SELECT 'PRAGMA busy_timeout = 1' AS words", /PRAGMA busy_timeout = 1/],
     ] as const) {
       const r = await call("worker_query", { sql });
       assert.equal(r.isError, false, `${sql}\n${r.text}`);
       assert.match(r.text, expect, sql);
     }
+  });
+});
+
+test("a refused PRAGMA is told exactly which ones run", async () => {
+  await withServer(setup(), async (call) => {
+    const r = await call("worker_query", { sql: "PRAGMA user_version" });
+    assert.equal(r.isError, true, r.text);
+    const listed = /Allowed: PRAGMA \[schema\.\](.+?), each with an optional \(name\)\./.exec(r.text)?.[1];
+    assert.ok(listed, r.text);
+    assert.deepEqual(listed.split(/, | or /), SCHEMA_PRAGMAS);
+    assert.match(r.text, /SELECT \* FROM pragma_<name>/);
   });
 });
 

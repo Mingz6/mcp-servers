@@ -259,22 +259,48 @@ const MAX_QUERY_ROWS = 500;
 // SQLite applies most PRAGMA settings while it compiles the statement, before the reader/readonly check below can
 // look: "PRAGMA busy_timeout = 99999" compiles as a read, and "PRAGMA case_sensitive_like = 1" is refused by that check
 // with its setting already on the cached connection. So a PRAGMA is checked on the text, before prepare, and only the
-// two that list a table's shape may run, as before R145. SQLite skips blanks, comments and empty statements in front,
-// and EXPLAIN [QUERY PLAN] compiles what follows it, so those are looked past first.
+// ones that describe the schema may run. SQLite skips blanks, comments and empty statements in front, and EXPLAIN
+// [QUERY PLAN] compiles what follows it, so those are looked past first.
 // The blanks are the bundled SQLite tokenizer's (sqlite3.c, sqlite3GetToken): case CC_SPACE starts on a space, \t, \n,
 // \f or \r and runs on while sqlite3Isspace holds, which adds \v; case CC_BOM takes a UTF-8 byte-order mark as a blank
 // anywhere between tokens. A \v that starts a run is an SQLite error, so skipping it here only refuses more.
-const SKIPPED = /^(?:[ \t\n\v\f\r;\uFEFF]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))+/;
+const BLANK = String.raw`[ \t\n\v\f\r\uFEFF]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)`;
+const SKIPPED = new RegExp(`^(?:${BLANK}|;)+`);
+const GAP = new RegExp(`^(?:${BLANK})*`);
 // A keyword ends where an identifier character can't follow; SQLite names take $ and any non-ASCII character.
 const keyword = (word: string) => new RegExp(String.raw`^${word}(?![\w$\u0080-\uffff])`, "i");
 const EXPLAIN = keyword("EXPLAIN");
 const QUERY = keyword("QUERY");
 const PLAN = keyword("PLAN");
 const PRAGMA = keyword("PRAGMA");
-const ALLOWED_PRAGMA =
-  /^PRAGMA[ \t\n\f\r]+(?:table_info|table_list)[ \t\n\f\r]*(?:\([ \t\n\f\r]*(?:[A-Za-z_][A-Za-z0-9_]*|'[^']*'|"[^"]*")[ \t\n\f\r]*\))?[ \t\n\f\r;]*$/i;
+// A name as SQLite reads one: bare, "double-quoted", [bracketed], `backticked` or 'single-quoted'.
+const NAME = /^(?:[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*|"(?:[^"]|"")*"|\[[^\]]*\]|`(?:[^`]|``)*`|'(?:[^']|'')*')/;
 
-/** True for SQL whose first statement is a PRAGMA other than table_info or table_list. */
+// The PRAGMAs that only describe the schema: none has a setting, whatever its argument.
+const SCHEMA_PRAGMAS = ["table_list", "table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"];
+const PRAGMA_REFUSED =
+  `PRAGMA blocked: this server is read-only. Allowed: PRAGMA [schema.]${SCHEMA_PRAGMAS.slice(0, -1).join(", ")} or ` +
+  `${SCHEMA_PRAGMAS.at(-1)}, each with an optional (name). Most other pragmas can be read with SELECT * FROM pragma_<name>.`;
+
+const unquote = (name: string) => (/^["[`']/.test(name) ? name.slice(1, -1) : name).toLowerCase();
+
+/** True for `PRAGMA [schema.]name[(arg)]` with a schema pragma for name, and nothing after it but blanks and ";". */
+function schemaPragma(head: string): boolean {
+  let rest = head.replace(PRAGMA, "");
+  const take = (token: RegExp): string | null => {
+    rest = rest.replace(GAP, "");
+    const found = token.exec(rest)?.[0] ?? null;
+    if (found !== null) rest = rest.slice(found.length);
+    return found;
+  };
+  let name = take(NAME);
+  if (name !== null && take(/^\./) !== null) name = take(NAME);
+  if (name === null || !SCHEMA_PRAGMAS.includes(unquote(name))) return false;
+  if (take(/^\(/) !== null && (take(NAME) === null || take(/^\)/) === null)) return false;
+  return rest.replace(SKIPPED, "") === "";
+}
+
+/** True for SQL whose first statement is a PRAGMA that is not a schema pragma. */
 function blockedPragma(sql: string): boolean {
   const skip = (text: string, word?: RegExp) => (word ? text.replace(word, "") : text).replace(SKIPPED, "");
   let head = skip(sql);
@@ -282,7 +308,7 @@ function blockedPragma(sql: string): boolean {
     head = skip(head, EXPLAIN);
     if (QUERY.test(head)) head = skip(skip(head, QUERY), PLAN);
   }
-  return PRAGMA.test(head) && !ALLOWED_PRAGMA.test(head);
+  return PRAGMA.test(head) && !schemaPragma(head);
 }
 
 server.tool(
@@ -301,7 +327,7 @@ server.tool(
   async ({ sql, limit }) => {
     try {
       if (blockedPragma(sql)) {
-        return toolError("PRAGMA blocked: only PRAGMA table_info and table_list run here. This server is read-only.");
+        return toolError(PRAGMA_REFUSED);
       }
       const { db, warning } = getFreshDb();
       const stmt = db.prepare(sql);
