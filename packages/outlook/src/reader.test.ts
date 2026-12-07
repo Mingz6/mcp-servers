@@ -210,11 +210,13 @@ test("the reader cannot reach the send helpers: it never imports graph.ts", () =
 });
 
 test("an answer far over a pipe's 64 KB reaches the reading side whole", () => {
-  const big = "字".repeat(150_000);
+  // The child makes the 450 KB answer itself: Linux refuses any one argument over 128 KB (E2BIG), so the text can't
+  // ride in -e, and CI runs on Linux.
+  const chars = 150_000;
   const run = spawnSync(process.execPath, ["--input-type=module", "-e",
-    `import { emit } from ${JSON.stringify(join(here, "emit.js"))}; emit({ ok: true, text: ${JSON.stringify(big)} });`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  assert.equal(run.status, 0, run.stderr);
-  assert.equal(JSON.parse(run.stdout).text.length, big.length);
+    `import { emit } from ${JSON.stringify(join(here, "emit.js"))}; emit({ ok: true, text: "字".repeat(${chars}) });`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(run.status, 0, String(run.error ?? run.stderr));
+  assert.equal(JSON.parse(run.stdout).text, "字".repeat(chars));
 });
 
 test("the read commands: a lapsed sign-in exits 3 with signIn, so the panel can tell it from an error", () => {
