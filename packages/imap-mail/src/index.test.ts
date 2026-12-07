@@ -488,7 +488,9 @@ async function start(env: Record<string, string> = {}): Promise<Started> {
       TMPDIR: tmp,
       TZ: "UTC",
       NODE_EXTRA_CA_CERTS: certPath,
-      IMAP_MCP_HOST: "localhost",
+      // The address the fake listens on, not "localhost": that resolves to ::1 first, and Node before 20 does not fall
+      // back to 127.0.0.1 (package.json promises Node 18). The certificate names 127.0.0.1 too.
+      IMAP_MCP_HOST: "127.0.0.1",
       IMAP_MCP_PORT: String(fake.port),
       IMAP_MCP_USER: USER,
       IMAP_MCP_PASSWORD: PASS,
