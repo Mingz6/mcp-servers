@@ -1,10 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { mkdir, writeFile } from "fs/promises";
-import { tmpdir } from "os";
-import { join } from "path";
 import { z } from "zod";
 import { createDraft, deleteDrafts, downloadAttachment, listAttachments, listFolderMessages, listInbox, listUnread, markAsRead, readMessage, replyToMessage, searchMail, sendMail } from "./graph.js";
+import { saveAttachment } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "outlook",
@@ -306,11 +304,7 @@ server.tool(
   async ({ messageId, attachmentId }) => {
     try {
       const attachment = await downloadAttachment(messageId, attachmentId);
-      const dir = join(tmpdir(), "outlook-attachments");
-      await mkdir(dir, { recursive: true });
-      const safeName = attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const filePath = join(dir, safeName);
-      await writeFile(filePath, Buffer.from(attachment.contentBytes, "base64"));
+      const filePath = await saveAttachment("outlook-attachments", attachment.name, Buffer.from(attachment.contentBytes, "base64"));
 
       return {
         content: [
