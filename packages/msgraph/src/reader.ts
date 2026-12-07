@@ -6,6 +6,7 @@
 // The token these commands use can also send mail and post to chats, so the limit is in the code: cli.ts puts every
 // fetch of a read command behind getOnly, which refuses any method but GET, a body, and any host but Graph.
 import { getAccessToken } from "./auth.js";
+import { idSegment } from "./outlook-graph.js";
 import { graphFetch as graphFetchOnce } from "./teams-graph.js";
 
 const PREVIEW_CHARS = 200;
@@ -469,7 +470,7 @@ export async function readMailThread(messageId: string, get: Get = graphFetch): 
   const text = { Prefer: 'outlook.body-content-type="text"' };
   const [me, mail] = await Promise.all([
     myself(get),
-    get(`/me/messages/${encodeURIComponent(messageId)}`, {
+    get(`/me/messages/${idSegment(messageId)}`, {
       $select: "id,conversationId,subject,from,receivedDateTime,sentDateTime,body,bodyPreview,hasAttachments,isDraft,webLink",
     }, text),
   ]);
