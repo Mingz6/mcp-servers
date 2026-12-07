@@ -379,6 +379,8 @@ function tokenize(segs: (string | Buffer)[]): Tok[] {
 
 function parseSet(set: string, msgs: Msg[], uidMode: boolean): Set<Msg> | null {
   if (!/^(\d+|\*)(:(\d+|\*))?(,(\d+|\*)(:(\d+|\*))?)*$/.test(set)) return null;
+  // UIDs and sequence numbers start at 1 (RFC 3501 nz-number): a real server answers BAD to a 0 in a set
+  if (set.split(/[,:]/).some((n) => n !== "*" && Number(n) === 0)) return null;
   const key = (m: Msg, idx: number) => (uidMode ? m.uid : idx + 1);
   const max = msgs.length ? key(msgs.at(-1)!, msgs.length - 1) : 0;
   const num = (x: string) => (x === "*" ? max : Number(x));
