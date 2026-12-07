@@ -1,8 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { mkdir, writeFile } from "fs/promises";
-import { tmpdir } from "os";
-import { join } from "path";
 import { z } from "zod";
 import {
     accountLabel,
@@ -13,6 +10,7 @@ import {
     readMessage,
     searchMail,
 } from "./imap-client.js";
+import { saveAttachment } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "imap-mail",
@@ -173,11 +171,7 @@ server.tool(
   async ({ uid, index }) => {
     try {
       const attachment = await downloadAttachment(uid, index);
-      const dir = join(tmpdir(), "imap-mail-attachments");
-      await mkdir(dir, { recursive: true });
-      const safeName = attachment.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const filePath = join(dir, safeName);
-      await writeFile(filePath, attachment.content);
+      const filePath = await saveAttachment("imap-mail-attachments", attachment.filename, attachment.content);
 
       return {
         content: [
