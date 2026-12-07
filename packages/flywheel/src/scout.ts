@@ -7,8 +7,8 @@ import {
 import {
     getActiveRepos,
     loadRepos,
-    saveRepos,
     updateRepoAfterCheck,
+    updateRepos,
     type Repo
 } from "./repos.js";
 import { loadWatchlistStrategies } from "./watchlist.js";
@@ -119,47 +119,55 @@ function suggestAction(
   return "Review changes for applicable patterns";
 }
 
-export async function checkSingleRepo(repo: Repo): Promise<RepoUpdate | null> {
+export interface RepoCheck {
+  /** The SHA this check compared up to: save it as the repo's new baseline. */
+  headSha: string;
+  /** null when nothing changed since the saved SHA. */
+  update: RepoUpdate | null;
+}
+
+export async function checkSingleRepo(repo: Repo): Promise<RepoCheck> {
+  // Compare against one fixed SHA rather than the branch name, so a commit pushed while
+  // the check runs is not saved as already seen without ever being reported.
+  const headSha = await getLatestSha(repo.url);
+  const base = { repo: repo.name, url: repo.url };
+
   if (!repo.lastCommitSha) {
-    // First check — just record current SHA
-    const sha = await getLatestSha(repo.url);
-    return {
-      repo: repo.name,
-      url: repo.url,
+    const update = {
+      ...base,
       newCommits: 0,
       summary: "Initial tracking — SHA recorded",
       relevantFiles: [],
       actionSuggested: "None — baseline recorded",
     };
+    return { headSha, update };
   }
 
   try {
-    const compare = await compareCommits(repo.url, repo.lastCommitSha);
-    if (compare.ahead_by === 0) return null;
+    const compare = await compareCommits(repo.url, repo.lastCommitSha, headSha);
+    if (compare.ahead_by === 0) return { headSha, update: null };
 
-    return {
-      repo: repo.name,
-      url: repo.url,
+    const update = {
+      ...base,
       newCommits: compare.ahead_by,
       summary: summarizeCommits(compare.commits),
       relevantFiles: categorizeFiles(compare.files),
       actionSuggested: suggestAction(repo, compare.commits, compare.files),
     };
+    return { headSha, update };
   } catch (err) {
     // Compare might fail if SHA is too old (force push, etc.)
     const message = err instanceof Error ? err.message : String(err);
-    if (message.includes("404") || message.includes("No common ancestor")) {
-      // SHA is stale — reset to current
-      return {
-        repo: repo.name,
-        url: repo.url,
-        newCommits: -1,
-        summary: `SHA reset needed — compare failed: ${message.slice(0, 80)}`,
-        relevantFiles: [],
-        actionSuggested: "SHA out of sync — will reset on next run",
-      };
-    }
-    throw err;
+    if (!message.includes("404") && !message.includes("No common ancestor")) throw err;
+    // SHA is stale: the caller saves headSha, which resets it.
+    const update = {
+      ...base,
+      newCommits: -1,
+      summary: `SHA reset needed — compare failed: ${message.slice(0, 80)}`,
+      relevantFiles: [],
+      actionSuggested: "SHA out of sync — reset to the current head",
+    };
+    return { headSha, update };
   }
 }
 
@@ -179,18 +187,16 @@ export async function runScout(
   const dueRepos = active.filter(isDueForCheck);
 
   const updates: RepoUpdate[] = [];
-  let updatedData = data;
+  const checked: Array<{ url: string; headSha: string }> = [];
 
   // Check tracked repos for updates
   for (const repo of dueRepos) {
     try {
-      const update = await checkSingleRepo(repo);
+      const { headSha, update } = await checkSingleRepo(repo);
       if (update) {
         updates.push(update);
       }
-      // Update lastChecked + SHA
-      const latestSha = await getLatestSha(repo.url);
-      updatedData = updateRepoAfterCheck(updatedData, repo.url, latestSha);
+      checked.push({ url: repo.url, headSha });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       updates.push({
@@ -204,8 +210,10 @@ export async function runScout(
     }
   }
 
-  // Save updated check timestamps
-  await saveRepos(updatedData);
+  // Save lastChecked + SHA on a fresh read, so edits made while the checks ran survive.
+  await updateRepos((fresh) =>
+    checked.reduce((acc, c) => updateRepoAfterCheck(acc, c.url, c.headSha), fresh)
+  );
 
   // Load section C strategies from watchlist (topics, keywords, users)
   const watchlist = await loadWatchlistStrategies();
@@ -286,8 +294,14 @@ export async function runScout(
   // Suggest retirements if discoveries outclass existing tracked repos
   const retireSuggestions = suggestRetirements(active, discoveries);
 
+  // Local day, not UTC: in Vancouver a UTC date is already tomorrow from 16:00.
+  const now = new Date();
+  const scoutDate = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((n) => String(n).padStart(2, "0"))
+    .join("-");
+
   return {
-    scoutDate: new Date().toISOString().split("T")[0],
+    scoutDate,
     reposChecked: dueRepos.length,
     reposWithUpdates: updates.filter((u) => u.newCommits > 0).length,
     updates,
@@ -373,7 +387,7 @@ export function formatScoutReport(report: ScoutReport): string {
   if (report.updates.length > 0) {
     lines.push("## Updates\n");
     for (const u of report.updates) {
-      lines.push(`### ${u.repo} (+${u.newCommits} commits)`);
+      lines.push(`### ${u.repo} ${u.newCommits < 0 ? "(not compared)" : `(+${u.newCommits} commits)`}`);
       lines.push(`${u.summary}`);
       if (u.relevantFiles.length > 0) {
         lines.push(`Files: ${u.relevantFiles.join(", ")}`);
