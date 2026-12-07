@@ -25,8 +25,17 @@ function toolError(err: unknown) {
   };
 }
 
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString();
+function formatDate(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleString() : "(no date)";
+}
+
+// IMAP UIDs are unsigned 32-bit numbers starting at 1.
+const MAX_UID = 4294967295;
+const uidSchema = z.number().int().min(1).max(MAX_UID);
+
+// A file name from an email header is shown on one line, so it cannot add lines such as a second "Saved to:".
+function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]+/g, " ");
 }
 
 // --- Tools ---
@@ -35,7 +44,7 @@ server.tool(
   "imap_inbox",
   "List recent emails from the inbox. Which account this reads depends on the mcp.json entry (IMAP_MCP_LABEL identifies it below).",
   {
-    count: z.number().min(1).max(50).default(15).describe("Number of emails to return (default 15, max 50)"),
+    count: z.number().int().min(1).max(50).default(15).describe("Number of emails to return (default 15, max 50)"),
     unreadOnly: z.boolean().default(false).describe("If true, only return unread emails"),
   },
   async ({ count, unreadOnly }) => {
@@ -72,8 +81,13 @@ server.tool(
   "imap_search",
   "Search this mailbox by keyword. Matches subject, sender, or message body.",
   {
-    query: z.string().describe("Search query — matches subject, sender, or body text"),
-    count: z.number().min(1).max(25).default(10).describe("Number of results to return (default 10, max 25)"),
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((q) => !/[\r\n]/.test(q), "A search query cannot contain a line break")
+      .describe("Search query — matches subject, sender, or body text"),
+    count: z.number().int().min(1).max(25).default(10).describe("Number of results to return (default 10, max 25)"),
   },
   async ({ query, count }) => {
     try {
@@ -108,7 +122,7 @@ server.tool(
   "imap_read",
   "Read the full content of a specific email by its UID. Use imap_inbox or imap_search first to find the UID.",
   {
-    uid: z.number().describe("The email UID (from imap_inbox or imap_search)"),
+    uid: uidSchema.describe("The email UID (from imap_inbox or imap_search)"),
   },
   async ({ uid }) => {
     try {
@@ -138,7 +152,7 @@ server.tool(
   "imap_attachments",
   "List attachments on an email. Use imap_inbox or imap_search first to find the UID.",
   {
-    uid: z.number().describe("The email UID"),
+    uid: uidSchema.describe("The email UID"),
   },
   async ({ uid }) => {
     try {
@@ -149,7 +163,7 @@ server.tool(
       }
 
       const lines = attachments.map(
-        (a) => `${a.index}. ${a.filename}\n   Type: ${a.contentType} | Size: ${(a.size / 1024).toFixed(1)} KB`
+        (a) => `${a.index}. ${oneLine(a.filename)}\n   Type: ${a.contentType} | Size: ${(a.size / 1024).toFixed(1)} KB`
       );
 
       return {
@@ -165,8 +179,8 @@ server.tool(
   "imap_download_attachment",
   "Download an email attachment to a local temp file. Returns the file path. Use imap_attachments first to get the attachment index.",
   {
-    uid: z.number().describe("The email UID"),
-    index: z.number().describe("The attachment index (from imap_attachments)"),
+    uid: uidSchema.describe("The email UID"),
+    index: z.number().int().min(0).describe("The attachment index (from imap_attachments)"),
   },
   async ({ uid, index }) => {
     try {
@@ -191,12 +205,18 @@ server.tool(
   "imap_mark_read",
   "Mark one or more emails as read by their UIDs.",
   {
-    uids: z.array(z.number()).min(1).describe("Array of email UIDs to mark as read"),
+    uids: z.array(uidSchema).min(1).describe("Array of email UIDs to mark as read"),
   },
   async ({ uids }) => {
     try {
-      const count = await markAsRead(uids);
-      return { content: [{ type: "text" as const, text: `Marked ${count} email${count === 1 ? "" : "s"} as read.` }] };
+      const { marked, notFound } = await markAsRead(uids);
+      const missing = notFound.length > 0 ? ` Not found: UID ${notFound.join(", ")}.` : "";
+      return {
+        content: [
+          { type: "text" as const, text: `Marked ${marked.length} email${marked.length === 1 ? "" : "s"} as read.${missing}` },
+        ],
+        ...(marked.length === 0 ? { isError: true as const } : {}),
+      };
     } catch (err) {
       return toolError(err);
     }

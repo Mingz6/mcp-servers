@@ -13,7 +13,7 @@ export interface MailSummary {
   uid: number;
   subject: string;
   from: string;
-  receivedAt: string;
+  receivedAt: string | null;
   isRead: boolean;
   hasAttachments: boolean;
   preview: string;
@@ -25,7 +25,7 @@ export interface MailFull {
   from: string;
   to: string[];
   cc: string[];
-  receivedAt: string;
+  receivedAt: string | null;
   isRead: boolean;
   hasAttachments: boolean;
   body: string;
@@ -95,6 +95,10 @@ async function withClient<T>(fn: (client: ImapFlow) => Promise<T>): Promise<T> {
     logger: false,
   });
 
+  // A socket error after connect is emitted as 'error'; with no listener Node throws it and the
+  // whole MCP server exits. The command in flight still rejects, so the tool call reports it.
+  client.on("error", (err) => console.error(`[imap-mail] connection error: ${err instanceof Error ? err.message : err}`));
+
   try {
     await client.connect();
   } catch (err) {
@@ -124,19 +128,28 @@ async function withClient<T>(fn: (client: ImapFlow) => Promise<T>): Promise<T> {
   }
 }
 
+// imapflow leaves an unparseable Date header as the raw string. Fall back to INTERNALDATE (when
+// the server got the mail) instead of throwing on it or showing the time of the call.
+function receivedAt(msg: FetchMessageObject): string | null {
+  for (const value of [msg.envelope?.date, msg.internalDate]) {
+    if (value instanceof Date && !isNaN(value.getTime())) return value.toISOString();
+  }
+  return null;
+}
+
+const SUMMARY_QUERY = { envelope: true, flags: true, bodyStructure: true, internalDate: true, uid: true } as const;
+
 function summarize(msg: FetchMessageObject): MailSummary {
   const envelope = msg.envelope;
   const fromAddr = envelope?.from?.[0];
   const from = fromAddr ? `${fromAddr.name ? `${fromAddr.name} ` : ""}<${fromAddr.address}>` : "Unknown";
   const bodyText = msg.bodyStructure ? "" : "";
-  const rawDate = envelope?.date || msg.internalDate;
-  const date = rawDate ? new Date(rawDate) : new Date();
 
   return {
     uid: msg.uid,
     subject: envelope?.subject || "(no subject)",
     from,
-    receivedAt: date.toISOString(),
+    receivedAt: receivedAt(msg),
     isRead: msg.flags ? msg.flags.has("\\Seen") : false,
     hasAttachments: !!msg.bodyStructure && hasAttachmentPart(msg.bodyStructure),
     preview: bodyText.slice(0, 150),
@@ -157,6 +170,21 @@ function hasAttachmentPart(part: any): boolean {
   return false;
 }
 
+// imapflow's search() returns false when the server refuses the command; that is not "no mail".
+function checkSearch(uids: number[] | false, what: string): number[] {
+  if (uids === false) throw new Error(`The ${what} search failed: the server refused it or it could not be sent.`);
+  return uids;
+}
+
+// Servers answer FETCH in mailbox order whatever order the UIDs were asked in: put the newest first.
+async function fetchNewestFirst(client: ImapFlow, uids: number[]): Promise<MailSummary[]> {
+  const results: MailSummary[] = [];
+  for await (const msg of client.fetch(uids, SUMMARY_QUERY, { uid: true })) {
+    results.push(summarize(msg));
+  }
+  return results.sort((a, b) => b.uid - a.uid);
+}
+
 export async function listInbox(count: number, unreadOnly: boolean): Promise<MailSummary[]> {
   return withClient(async (client) => {
     const lock = await client.getMailboxLock("INBOX");
@@ -165,15 +193,9 @@ export async function listInbox(count: number, unreadOnly: boolean): Promise<Mai
       if (total === 0) return [];
 
       const searchCriteria: SearchObject = unreadOnly ? { seen: false } : { all: true };
-      const uids = await client.search(searchCriteria, { uid: true });
-      if (!uids || uids.length === 0) return [];
-
-      const recentUids = uids.slice(-count).reverse();
-      const results: MailSummary[] = [];
-      for await (const msg of client.fetch(recentUids, { envelope: true, flags: true, bodyStructure: true, uid: true }, { uid: true })) {
-        results.push(summarize(msg));
-      }
-      return results;
+      const uids = checkSearch(await client.search(searchCriteria, { uid: true }), "inbox");
+      if (uids.length === 0) return [];
+      return await fetchNewestFirst(client, uids.slice(-count));
     } finally {
       lock.release();
     }
@@ -184,18 +206,12 @@ export async function searchMail(query: string, count: number): Promise<MailSumm
   return withClient(async (client) => {
     const lock = await client.getMailboxLock("INBOX");
     try {
-      const uids = await client.search(
-        { or: [{ subject: query }, { from: query }, { body: query }] },
-        { uid: true }
+      const uids = checkSearch(
+        await client.search({ or: [{ subject: query }, { from: query }, { body: query }] }, { uid: true }),
+        "keyword"
       );
-      if (!uids || uids.length === 0) return [];
-
-      const recentUids = uids.slice(-count).reverse();
-      const results: MailSummary[] = [];
-      for await (const msg of client.fetch(recentUids, { envelope: true, flags: true, bodyStructure: true, uid: true }, { uid: true })) {
-        results.push(summarize(msg));
-      }
-      return results;
+      if (uids.length === 0) return [];
+      return await fetchNewestFirst(client, uids.slice(-count));
     } finally {
       lock.release();
     }
@@ -206,7 +222,11 @@ export async function readMessage(uid: number): Promise<MailFull> {
   return withClient(async (client) => {
     const lock = await client.getMailboxLock("INBOX");
     try {
-      const msg = await client.fetchOne(String(uid), { envelope: true, flags: true, bodyStructure: true, source: true }, { uid: true });
+      const msg = await client.fetchOne(
+        String(uid),
+        { envelope: true, flags: true, bodyStructure: true, internalDate: true, source: true },
+        { uid: true }
+      );
       if (!msg || !msg.source) {
         throw new Error(`Message with UID ${uid} not found.`);
       }
@@ -223,7 +243,8 @@ export async function readMessage(uid: number): Promise<MailFull> {
         from: parsed.from?.text || "Unknown",
         to: toList.map((a) => a.text),
         cc: ccList.map((a) => a.text),
-        receivedAt: (parsed.date || new Date()).toISOString(),
+        // not parsed.date: mailparser puts the time of parsing in for a missing or broken Date header
+        receivedAt: receivedAt(msg),
         isRead: msg.flags ? msg.flags.has("\\Seen") : false,
         hasAttachments: (parsed.attachments || []).length > 0,
         body,
@@ -281,12 +302,23 @@ export async function downloadAttachment(uid: number, index: number): Promise<Ma
   });
 }
 
-export async function markAsRead(uids: number[]): Promise<number> {
+export interface MarkReadResult {
+  marked: number[];
+  notFound: number[];
+}
+
+export async function markAsRead(uids: number[]): Promise<MarkReadResult> {
   return withClient(async (client) => {
     const lock = await client.getMailboxLock("INBOX");
     try {
-      await client.messageFlagsAdd(uids, ["\\Seen"], { uid: true });
-      return uids.length;
+      const asked = [...new Set(uids)];
+      const found = new Set(checkSearch(await client.search({ uid: asked.join(",") }, { uid: true }), "UID"));
+      const marked = asked.filter((uid) => found.has(uid));
+      const notFound = asked.filter((uid) => !found.has(uid));
+      if (marked.length > 0 && !(await client.messageFlagsAdd(marked, ["\\Seen"], { uid: true }))) {
+        throw new Error(`The server refused to mark UID ${marked.join(", ")} as read.`);
+      }
+      return { marked, notFound };
     } finally {
       lock.release();
     }
