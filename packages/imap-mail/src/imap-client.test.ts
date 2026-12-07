@@ -62,6 +62,24 @@ for (const placeholder of ["${GMAIL_APP_PASSWORD}", "${env:GMAIL_APP_PASSWORD}"]
   });
 }
 
+test("a placeholder with blanks or a line break around it still names the unset variable and is never sent", async () => {
+  // How env files and hand-edited configs often carry it; the anchored check sent these to the server as the password.
+  for (const placeholder of ["${GMAIL_APP_PASSWORD}\n", " ${GMAIL_APP_PASSWORD}", "${GMAIL_APP_PASSWORD} ", "\t${env:GMAIL_APP_PASSWORD}\r\n"]) {
+    const { server, port, knocks } = await knockCounter();
+    try {
+      await withEnv(account(port, placeholder), async () => {
+        await assert.rejects(listInbox(1, false), (err: Error) => {
+          assert.match(err.message, /GMAIL_APP_PASSWORD is not set/, JSON.stringify(placeholder));
+          return true;
+        });
+      });
+      assert.equal(knocks(), 0, `${JSON.stringify(placeholder)} reached the server as a password`);
+    } finally {
+      server.close();
+    }
+  }
+});
+
 test("a real password still goes to the server", async () => {
   const { server, port, knocks } = await knockCounter();
   try {
