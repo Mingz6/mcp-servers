@@ -33,9 +33,11 @@ function formatDate(iso: string | null): string {
 const MAX_UID = 4294967295;
 const uidSchema = z.number().int().min(1).max(MAX_UID);
 
-// A file name from an email header is shown on one line, so it cannot add lines such as a second "Saved to:".
+// Text from a mail's headers (subject, sender, recipients, a file name) is shown on one line. An encoded line break in
+// it could otherwise add a line of its own, such as a fake "UID: 1" under another mail. U+0085, U+2028 and U+2029 end a
+// line for many readers too.
 function oneLine(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f]+/g, " ");
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
 }
 
 // --- Tools ---
@@ -61,8 +63,8 @@ server.tool(
         const read = m.isRead ? "  " : "● ";
         const attach = m.hasAttachments ? " 📎" : "";
         return [
-          `${read}${i + 1}. ${m.subject}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
+          `${read}${i + 1}. ${oneLine(m.subject)}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
           `   UID: ${m.uid}`,
         ].join("\n");
       });
@@ -99,9 +101,11 @@ server.tool(
 
       const lines = messages.map((m, i) => {
         const attach = m.hasAttachments ? " 📎" : "";
-        return [`${i + 1}. ${m.subject}${attach}`, `   From: ${m.from} — ${formatDate(m.receivedAt)}`, `   UID: ${m.uid}`].join(
-          "\n"
-        );
+        return [
+          `${i + 1}. ${oneLine(m.subject)}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   UID: ${m.uid}`,
+        ].join("\n");
       });
 
       return {
@@ -129,10 +133,10 @@ server.tool(
       const msg = await readMessage(uid);
 
       const parts = [
-        `Subject: ${msg.subject}`,
-        `From: ${msg.from}`,
-        msg.to.length > 0 ? `To: ${msg.to.join(", ")}` : null,
-        msg.cc.length > 0 ? `CC: ${msg.cc.join(", ")}` : null,
+        `Subject: ${oneLine(msg.subject)}`,
+        `From: ${oneLine(msg.from)}`,
+        msg.to.length > 0 ? `To: ${oneLine(msg.to.join(", "))}` : null,
+        msg.cc.length > 0 ? `CC: ${oneLine(msg.cc.join(", "))}` : null,
         `Date: ${formatDate(msg.receivedAt)}`,
         msg.hasAttachments ? "Attachments: Yes (use imap_attachments)" : null,
         `Read: ${msg.isRead ? "Yes" : "No"}`,
