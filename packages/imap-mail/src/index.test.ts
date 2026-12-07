@@ -466,8 +466,9 @@ before(async () => {
 });
 
 after(async () => {
-  await fake.stop();
-  rmSync(work, { recursive: true, force: true });
+  // before() may have stopped part way (no openssl, say): stop only what started, and still remove the folder it made
+  await fake?.stop();
+  if (work) rmSync(work, { recursive: true, force: true });
 });
 
 interface Started {
