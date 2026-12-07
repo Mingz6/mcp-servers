@@ -256,6 +256,32 @@ server.tool(
 
 const MAX_QUERY_ROWS = 500;
 
+// SQLite applies most PRAGMA settings while it compiles the statement, before the reader/readonly check below can
+// look: "PRAGMA busy_timeout = 99999" compiles as a read, and "PRAGMA case_sensitive_like = 1" is refused by that check
+// with its setting already on the cached connection. So a PRAGMA is checked on the text, before prepare, and only the
+// two that list a table's shape may run, as before R145. SQLite skips blanks, comments and empty statements in front,
+// and EXPLAIN [QUERY PLAN] compiles what follows it, so those are looked past first.
+const SKIPPED = /^(?:[ \t\n\f\r;]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))+/;
+// A keyword ends where an identifier character can't follow; SQLite names take $ and any non-ASCII character.
+const keyword = (word: string) => new RegExp(String.raw`^${word}(?![\w$\u0080-\uffff])`, "i");
+const EXPLAIN = keyword("EXPLAIN");
+const QUERY = keyword("QUERY");
+const PLAN = keyword("PLAN");
+const PRAGMA = keyword("PRAGMA");
+const ALLOWED_PRAGMA =
+  /^PRAGMA[ \t\n\f\r]+(?:table_info|table_list)[ \t\n\f\r]*(?:\([ \t\n\f\r]*(?:[A-Za-z_][A-Za-z0-9_]*|'[^']*'|"[^"]*")[ \t\n\f\r]*\))?[ \t\n\f\r;]*$/i;
+
+/** True for SQL whose first statement is a PRAGMA other than table_info or table_list. */
+function blockedPragma(sql: string): boolean {
+  const skip = (text: string, word?: RegExp) => (word ? text.replace(word, "") : text).replace(SKIPPED, "");
+  let head = skip(sql);
+  while (EXPLAIN.test(head)) {
+    head = skip(head, EXPLAIN);
+    if (QUERY.test(head)) head = skip(skip(head, QUERY), PLAN);
+  }
+  return PRAGMA.test(head) && !ALLOWED_PRAGMA.test(head);
+}
+
 server.tool(
   "worker_query",
   "Execute freeform read-only SQL against market.db. Blocks mutating statements. Use for advanced queries not covered by other tools.",
@@ -271,6 +297,9 @@ server.tool(
   },
   async ({ sql, limit }) => {
     try {
+      if (blockedPragma(sql)) {
+        return toolError("PRAGMA blocked: only PRAGMA table_info and table_list run here. This server is read-only.");
+      }
       const { db, warning } = getFreshDb();
       const stmt = db.prepare(sql);
       // SQLite's own verdict on the compiled statement, not a keyword list: the list it replaces blocked

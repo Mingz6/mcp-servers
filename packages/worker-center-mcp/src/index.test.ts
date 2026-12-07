@@ -263,6 +263,72 @@ test("worker_query runs PRAGMA table_info, the pragma it means to allow", async 
   });
 });
 
+// SQLite applies most PRAGMA settings while it compiles the statement, so the reader/readonly check after prepare saw
+// "PRAGMA busy_timeout = 99999" as a read and the setting stayed on the cached connection (review of R145, 2026-12-07).
+test("worker_query refuses every PRAGMA that sets something, and the connection keeps its settings", async () => {
+  await withServer(setup(), async (call) => {
+    const state =
+      "SELECT (SELECT * FROM pragma_busy_timeout) AS busy, (SELECT * FROM pragma_locking_mode) AS locking, " +
+      "(SELECT * FROM pragma_threads) AS threads, (SELECT * FROM pragma_max_page_count) AS pages, " +
+      "(SELECT * FROM pragma_hard_heap_limit) AS heap, (SELECT * FROM pragma_soft_heap_limit) AS soft, " +
+      "(SELECT * FROM pragma_cache_size) AS cache, (SELECT * FROM pragma_temp_store) AS temp, 'a' LIKE 'A' AS nocase";
+    const read = async () => {
+      const r = await call("worker_query", { sql: state });
+      assert.equal(r.isError, false, r.text);
+      return dataLines(r.text);
+    };
+    const before = await read();
+    const ran: string[] = [];
+    for (const sql of [
+      "PRAGMA locking_mode = EXCLUSIVE",
+      "PRAGMA busy_timeout = 99999",
+      "PRAGMA mmap_size = 1000000",
+      "PRAGMA wal_autocheckpoint = 1",
+      "PRAGMA max_page_count = 1",
+      "PRAGMA threads = 8",
+      "PRAGMA hard_heap_limit = 1000",
+      "PRAGMA soft_heap_limit = 1000",
+      "PRAGMA cache_size = 1",
+      "PRAGMA temp_store = MEMORY",
+      "PRAGMA case_sensitive_like = 1",
+      "PRAGMA optimize",
+      "PRAGMA mmap_size",
+      // Spellings a keyword check misses: no space after PRAGMA, EXPLAIN in front, comments and empty statements
+      // before it, a schema name, a quoted pragma name.
+      "PRAGMA/**/busy_timeout = 1234",
+      "EXPLAIN PRAGMA threads = 3",
+      "EXPLAIN QUERY PLAN PRAGMA threads = 5",
+      "/* note */ PRAGMA main.locking_mode = EXCLUSIVE",
+      "-- note\nPRAGMA busy_timeout = 2222",
+      ";; PRAGMA busy_timeout = 4444",
+      'pragma "busy_timeout" = 4321',
+      "PRAGMA table_info(listings); PRAGMA busy_timeout = 5555",
+    ]) {
+      const r = await call("worker_query", { sql });
+      if (!r.isError) ran.push(sql);
+    }
+    assert.deepEqual({ ran, after: await read() }, { ran: [], after: before });
+  });
+});
+
+test("worker_query still runs the reads the PRAGMA rule allows", async () => {
+  await withServer(setup(), async (call) => {
+    for (const [sql, expect] of [
+      ["PRAGMA table_list", /listings/],
+      ["pragma TABLE_INFO('listings');", /storage_gb/],
+      ["/* the columns */ PRAGMA table_info(worker_runs)", /started_at/],
+      ['EXPLAIN QUERY PLAN SELECT * FROM listings WHERE "price" > 0', /SCAN listings/],
+      ["SELECT name FROM pragma_table_info('worker_runs')", /finished_at/],
+      ["SELECT name FROM pragma_table_list WHERE name = 'listings'", /listings/],
+      ["SELECT 'PRAGMA busy_timeout = 1' AS words", /PRAGMA busy_timeout = 1/],
+    ] as const) {
+      const r = await call("worker_query", { sql });
+      assert.equal(r.isError, false, `${sql}\n${r.text}`);
+      assert.match(r.text, expect, sql);
+    }
+  });
+});
+
 test("worker_query keeps both columns when two share a name", async () => {
   await withServer(setup(), async (call) => {
     const r = await call("worker_query", { sql: "SELECT 1 AS a, 2 AS a" });
