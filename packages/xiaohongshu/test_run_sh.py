@@ -28,9 +28,11 @@ echo "python $*" >> "$CALLS"
 echo '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"xiaohongshu"}}}'
 """
 
-# Stands in for the system python3 when run.sh creates the venv: it lays down the fake pip and python.
+# Stands in for the system python3 when run.sh creates the venv: it lays down the fake pip and python, after emptying
+# the folder first when asked to, as `python3 -m venv --clear` does.
 FAKE_PYTHON3 = """#!/bin/bash
 echo "python3 $*" >> "$CALLS"
+case " $* " in *" --clear "*) rm -rf .venv ;; esac
 mkdir -p .venv/bin
 cp "$FAKES/pip" "$FAKES/python" .venv/bin/
 """
@@ -123,11 +125,36 @@ class RunShTest(unittest.TestCase):
         self.assertEqual(len(self.pip_calls()), 2, self.calls_made())
         self.assertEqual(self.calls_made()[-1], "python mcp_server.py")
 
+    def test_venv_without_pip_is_built_again(self) -> None:
+        # `python3 -m venv` cut off after bin/python and before ensurepip (a client that kills a slow start, or Linux
+        # without python3-venv): every later start found bin/python, skipped the venv and failed on the missing pip.
+        self.make_venv(age_s=86400)
+        (self.pkg / ".venv" / "bin" / "pip").unlink()
+        r = self.start()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any(c.startswith("python3 -m venv") for c in self.calls_made()), self.calls_made())
+        self.assertEqual(len(self.pip_calls()), 1, self.calls_made())
+        self.assertEqual(self.calls_made()[-1], "python mcp_server.py")
+
+    def test_venv_whose_python_is_gone_is_built_again(self) -> None:
+        # A Homebrew upgrade removes the python the venv links to; the stamp is still there and newer than
+        # requirements.txt, so only a check of bin/python itself notices.
+        self.make_venv(age_s=86400)
+        self.start()
+        python = self.pkg / ".venv" / "bin" / "python"
+        python.unlink()
+        python.symlink_to(self.tmp / "gone" / "python3.12")
+        r = self.start()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any(c.startswith("python3 -m venv") for c in self.calls_made()), self.calls_made())
+        self.assertEqual(len(self.pip_calls()), 2, self.calls_made())
+        self.assertEqual(self.calls_made()[-1], "python mcp_server.py")
+
     def test_first_install_keeps_stdout_for_the_server(self) -> None:
         # No venv yet: run.sh builds one. Only the server's JSON-RPC may reach stdout.
         r = self.start()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.calls_made()[0], "python3 -m venv .venv")
+        self.assertEqual(self.calls_made()[0], "python3 -m venv --clear .venv")
         self.assertNotIn("Collecting", r.stdout)
         self.assertTrue(r.stdout.startswith('{"jsonrpc"'), r.stdout)
 
