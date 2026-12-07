@@ -62,11 +62,11 @@ test("the inbox is one row per conversation: its newest mail, who wrote, a count
 test("a mail shows only what it added, its file names when they were looked up, and his own is marked", () => {
   const msg = {
     id: "9", receivedDateTime: "2026-12-04T12:00:00Z", hasAttachments: true,
-    from: { emailAddress: { name: "Ming", address: "Me@Example.test" } },
+    from: { emailAddress: { name: "Me Test", address: "Me@Example.test" } },
     uniqueBody: { contentType: "text", content: "Thanks.\r\n" }, body: { contentType: "text", content: "Thanks.\r\n> older" },
   };
   const plan = { name: "plan.pdf", kind: "file" as const, size: 10, ref: "" };
-  assert.deepEqual(toMailMessage(msg, "me@example.test", [plan]), { id: "9", from: "Ming", me: true, at: "2026-12-04T12:00:00Z", text: "Thanks.", attachments: [plan], system: false });
+  assert.deepEqual(toMailMessage(msg, "me@example.test", [plan]), { id: "9", from: "Me Test", me: true, at: "2026-12-04T12:00:00Z", text: "Thanks.", attachments: [plan], system: false });
   assert.deepEqual(toMailMessage(msg, "")!.attachments, ["附件在 Outlook 里看"], "not looked up: a line says there are files");
   assert.equal(toMailMessage({ ...msg, isDraft: true }, ""), null, "a draft is not part of the conversation");
   assert.equal(toMailMessage({ id: "10", receivedDateTime: "2026-12-04T12:00:00Z" }, "")!.text, "[没有正文]");
