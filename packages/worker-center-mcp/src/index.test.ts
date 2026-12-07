@@ -271,23 +271,40 @@ test("worker_query runs PRAGMA table_info, the pragma it means to allow", async 
   });
 });
 
+/** The connection settings a PRAGMA could change, read with the pragma_* table functions, which can only read. */
+const PRAGMA_STATE =
+  "SELECT (SELECT * FROM pragma_busy_timeout) AS busy, (SELECT * FROM pragma_locking_mode) AS locking, " +
+  "(SELECT * FROM pragma_threads) AS threads, (SELECT * FROM pragma_max_page_count) AS pages, " +
+  "(SELECT * FROM pragma_hard_heap_limit) AS heap, (SELECT * FROM pragma_soft_heap_limit) AS soft, " +
+  "(SELECT * FROM pragma_cache_size) AS cache, (SELECT * FROM pragma_temp_store) AS temp, " +
+  "(SELECT * FROM pragma_query_only) AS query_only, 'a' LIKE 'A' AS nocase";
+
+/** Sends each SQL to one server and lists those that ran or changed a setting, reading the settings after each. */
+async function pragmasThatTookEffect(
+  call: (name: string, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }>,
+  sqls: string[]
+): Promise<string[]> {
+  const read = async () => {
+    const r = await call("worker_query", { sql: PRAGMA_STATE });
+    assert.equal(r.isError, false, r.text);
+    return dataLines(r.text).join("\n");
+  };
+  let last = await read();
+  const took: string[] = [];
+  for (const sql of sqls) {
+    const r = await call("worker_query", { sql });
+    const now = await read();
+    if (!r.isError || now !== last) took.push(`${JSON.stringify(sql)} ${r.isError ? "refused" : "ran"}; settings ${last} -> ${now}`);
+    last = now;
+  }
+  return took;
+}
+
 // SQLite applies most PRAGMA settings while it compiles the statement, so the reader/readonly check after prepare saw
 // "PRAGMA busy_timeout = 99999" as a read and the setting stayed on the cached connection (review of R145, 2026-12-07).
 test("worker_query refuses every PRAGMA that sets something, and the connection keeps its settings", async () => {
   await withServer(setup(), async (call) => {
-    const state =
-      "SELECT (SELECT * FROM pragma_busy_timeout) AS busy, (SELECT * FROM pragma_locking_mode) AS locking, " +
-      "(SELECT * FROM pragma_threads) AS threads, (SELECT * FROM pragma_max_page_count) AS pages, " +
-      "(SELECT * FROM pragma_hard_heap_limit) AS heap, (SELECT * FROM pragma_soft_heap_limit) AS soft, " +
-      "(SELECT * FROM pragma_cache_size) AS cache, (SELECT * FROM pragma_temp_store) AS temp, 'a' LIKE 'A' AS nocase";
-    const read = async () => {
-      const r = await call("worker_query", { sql: state });
-      assert.equal(r.isError, false, r.text);
-      return dataLines(r.text);
-    };
-    const before = await read();
-    const ran: string[] = [];
-    for (const sql of [
+    const took = await pragmasThatTookEffect(call, [
       "PRAGMA locking_mode = EXCLUSIVE",
       "PRAGMA busy_timeout = 99999",
       "PRAGMA mmap_size = 1000000",
@@ -299,6 +316,7 @@ test("worker_query refuses every PRAGMA that sets something, and the connection 
       "PRAGMA cache_size = 1",
       "PRAGMA temp_store = MEMORY",
       "PRAGMA case_sensitive_like = 1",
+      "PRAGMA query_only = 1",
       "PRAGMA optimize",
       "PRAGMA mmap_size",
       // Spellings a keyword check misses: no space after PRAGMA, EXPLAIN in front, comments and empty statements
@@ -311,11 +329,33 @@ test("worker_query refuses every PRAGMA that sets something, and the connection 
       ";; PRAGMA busy_timeout = 4444",
       'pragma "busy_timeout" = 4321',
       "PRAGMA table_info(listings); PRAGMA busy_timeout = 5555",
-    ]) {
-      const r = await call("worker_query", { sql });
-      if (!r.isError) ran.push(sql);
-    }
-    assert.deepEqual({ ran, after: await read() }, { ran: [], after: before });
+    ]);
+    assert.deepEqual(took, []);
+  });
+});
+
+// SQLite's tokenizer also skips a vertical tab that follows another blank (case CC_SPACE loops on sqlite3Isspace, which
+// is 0x09-0x0d and space) and a UTF-8 byte-order mark between any two tokens (case CC_BOM). With these in front a
+// PRAGMA got past the text rule; locking_mode EXCLUSIVE then held the database against every worker's write.
+test("worker_query refuses a PRAGMA behind a vertical tab or a byte-order mark, also after EXPLAIN [QUERY PLAN]", async () => {
+  await withServer(setup(), async (call) => {
+    const took = await pragmasThatTookEffect(call, [
+      " \vPRAGMA busy_timeout = 99999",
+      "\t\vPRAGMA locking_mode = EXCLUSIVE",
+      "/* x */ \vPRAGMA threads = 7",
+      "--x\n\vPRAGMA temp_store = MEMORY",
+      "\n\vPRAGMA case_sensitive_like = 1",
+      " \vPRAGMA query_only = 1",
+      "\v PRAGMA busy_timeout = 11",
+      "\uFEFFPRAGMA busy_timeout = 1",
+      " \uFEFF \vPRAGMA locking_mode = EXCLUSIVE",
+      "EXPLAIN \vPRAGMA cache_size = 3",
+      "EXPLAIN \uFEFFPRAGMA threads = 6",
+      "EXPLAIN QUERY PLAN \vPRAGMA busy_timeout = 10",
+      "EXPLAIN QUERY PLAN \uFEFFPRAGMA busy_timeout = 12",
+      "\uFEFFEXPLAIN \uFEFFQUERY \vPLAN \uFEFF PRAGMA locking_mode = EXCLUSIVE",
+    ]);
+    assert.deepEqual(took, []);
   });
 });
 

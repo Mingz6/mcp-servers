@@ -261,7 +261,10 @@ const MAX_QUERY_ROWS = 500;
 // with its setting already on the cached connection. So a PRAGMA is checked on the text, before prepare, and only the
 // two that list a table's shape may run, as before R145. SQLite skips blanks, comments and empty statements in front,
 // and EXPLAIN [QUERY PLAN] compiles what follows it, so those are looked past first.
-const SKIPPED = /^(?:[ \t\n\f\r;]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))+/;
+// The blanks are the bundled SQLite tokenizer's (sqlite3.c, sqlite3GetToken): case CC_SPACE starts on a space, \t, \n,
+// \f or \r and runs on while sqlite3Isspace holds, which adds \v; case CC_BOM takes a UTF-8 byte-order mark as a blank
+// anywhere between tokens. A \v that starts a run is an SQLite error, so skipping it here only refuses more.
+const SKIPPED = /^(?:[ \t\n\v\f\r;\uFEFF]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))+/;
 // A keyword ends where an identifier character can't follow; SQLite names take $ and any non-ASCII character.
 const keyword = (word: string) => new RegExp(String.raw`^${word}(?![\w$\u0080-\uffff])`, "i");
 const EXPLAIN = keyword("EXPLAIN");
