@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from "fs/promises";
+import { randomUUID } from "crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 
@@ -45,9 +46,35 @@ export async function loadRepos(): Promise<ReposData> {
   }
 }
 
+// Write a temp file and rename it over repos.json, so a reader in another process
+// never sees a half-written file and a crash mid-write leaves the old list intact.
 export async function saveRepos(data: ReposData): Promise<void> {
   await ensureConfigDir();
-  await writeFile(REPOS_FILE, JSON.stringify(data, null, 2), "utf-8");
+  const tmp = `${REPOS_FILE}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(data, null, 2), "utf-8");
+    await rename(tmp, REPOS_FILE);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
+}
+
+let pendingUpdate: Promise<unknown> = Promise.resolve();
+
+/**
+ * Apply one change to the watchlist. Changes run one at a time in this process and each
+ * reads the file fresh, so two tool calls in flight never overwrite each other's edits.
+ * Do the GitHub calls before calling this, not inside `change`.
+ */
+export function updateRepos(change: (data: ReposData) => ReposData): Promise<ReposData> {
+  const run = pendingUpdate.then(async () => {
+    const next = change(await loadRepos());
+    await saveRepos(next);
+    return next;
+  });
+  pendingUpdate = run.catch(() => undefined);
+  return run;
 }
 
 export function getActiveRepos(data: ReposData): Repo[] {
@@ -58,24 +85,55 @@ export function getRetiredRepos(data: ReposData): Repo[] {
   return data.repos.filter((r) => r.status === "retired");
 }
 
-export function findRepo(data: ReposData, nameOrUrl: string): Repo | undefined {
-  return data.repos.find(
-    (r) => r.name === nameOrUrl || r.url === nameOrUrl
-  );
-}
+const GITHUB_HOSTS = new Set(["github.com", "www.github.com"]);
 
 export function parseOwnerRepo(url: string): { owner: string; repo: string } | null {
-  const match = url.match(/github\.com\/([^/]+)\/([^/]+)/);
-  if (!match) return null;
-  return { owner: match[1], repo: match[2].replace(/\.git$/, "") };
+  let parsed: URL;
+  try {
+    // A hand-edited repos.json may hold "github.com/owner/repo" with no scheme.
+    parsed = new URL(url.includes("://") ? url : `https://${url}`);
+  } catch {
+    return null;
+  }
+  if (!GITHUB_HOSTS.has(parsed.hostname)) return null;
+  const [owner, repo] = parsed.pathname.split("/").filter(Boolean);
+  if (!owner || !repo) return null;
+  return { owner, repo: repo.replace(/\.git$/, "") };
+}
+
+/** `https://github.com/{owner}/{repo}`, whatever trailing slash, `.git`, subpath, query or fragment the URL had. */
+export function canonicalRepoUrl(url: string): string | null {
+  const parsed = parseOwnerRepo(url);
+  return parsed ? `https://github.com/${parsed.owner}/${parsed.repo}` : null;
+}
+
+// GitHub owner and repo names are case-insensitive.
+function repoKey(url: string): string | null {
+  return canonicalRepoUrl(url)?.toLowerCase() ?? null;
+}
+
+// An exact name or URL wins; otherwise any spelling of the same GitHub repo matches.
+function findMatches(data: ReposData, nameOrUrl: string): Repo[] {
+  const exact = data.repos.filter((r) => r.name === nameOrUrl || r.url === nameOrUrl);
+  if (exact.length > 0) return exact;
+  const key = repoKey(nameOrUrl);
+  return key ? data.repos.filter((r) => repoKey(r.url) === key) : [];
+}
+
+export function findRepo(data: ReposData, nameOrUrl: string): Repo | undefined {
+  return findMatches(data, nameOrUrl)[0];
 }
 
 export function addRepo(
   data: ReposData,
   repo: Omit<Repo, "status" | "addedAt" | "lastChecked" | "lastCommitSha">
 ): ReposData {
-  const existing = findRepo(data, repo.url);
-  if (existing) throw new Error(`Repo already tracked: ${existing.name}`);
+  const key = repoKey(repo.url);
+  if (!key) throw new Error(`Invalid GitHub URL: ${repo.url}`);
+  const existing = data.repos.find((r) => repoKey(r.url) === key);
+  if (existing) throw new Error(`Repo already tracked: ${existing.name} (${existing.url})`);
+  const sameName = data.repos.find((r) => r.name === repo.name);
+  if (sameName) throw new Error(`Name "${repo.name}" is already used by ${sameName.url}; pick another name`);
 
   const newRepo: Repo = {
     ...repo,
@@ -88,13 +146,14 @@ export function addRepo(
 }
 
 export function removeRepo(data: ReposData, nameOrUrl: string): ReposData {
-  const filtered = data.repos.filter(
-    (r) => r.name !== nameOrUrl && r.url !== nameOrUrl
-  );
-  if (filtered.length === data.repos.length) {
-    throw new Error(`Repo not found: ${nameOrUrl}`);
+  const matches = findMatches(data, nameOrUrl);
+  if (matches.length === 0) throw new Error(`Repo not found: ${nameOrUrl}`);
+  if (matches.length > 1) {
+    throw new Error(
+      `"${nameOrUrl}" matches ${matches.length} repos (${matches.map((r) => r.url).join(", ")}); remove one by its URL`
+    );
   }
-  return { repos: filtered };
+  return { repos: data.repos.filter((r) => r !== matches[0]) };
 }
 
 export function retireRepo(
@@ -134,6 +193,11 @@ export function updateRepoAfterCheck(
   };
 }
 
+/** Text for one markdown table cell: a pipe or a line break would start a new cell or row. */
+export function tableCell(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+}
+
 export function formatRepoList(data: ReposData): string {
   const active = getActiveRepos(data);
   const retired = getRetiredRepos(data);
@@ -151,7 +215,7 @@ export function formatRepoList(data: ReposData): string {
         ? new Date(r.lastChecked).toLocaleDateString()
         : "never";
       lines.push(
-        `| [${r.name}](${r.url}) | ${r.category} | ${r.checkFrequency} | ${checked} | ${r.why.slice(0, 60)} |`
+        `| [${tableCell(r.name)}](${r.url}) | ${tableCell(r.category)} | ${r.checkFrequency} | ${checked} | ${tableCell(r.why.slice(0, 60))} |`
       );
     }
   }
@@ -162,7 +226,7 @@ export function formatRepoList(data: ReposData): string {
     lines.push("|------|-------------|--------|");
     for (const r of retired) {
       lines.push(
-        `| ${r.name} | ${r.replacedBy ?? "—"} | ${r.retireReason ?? "—"} |`
+        `| ${tableCell(r.name)} | ${tableCell(r.replacedBy ?? "—")} | ${tableCell(r.retireReason ?? "—")} |`
       );
     }
   }

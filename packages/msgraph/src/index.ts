@@ -1,8 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { mkdir, writeFile } from "fs/promises";
-import { tmpdir } from "os";
-import { join } from "path";
 import { z } from "zod";
 import {
   extractPrLinks,
@@ -32,6 +29,7 @@ import {
   searchMail,
   sendMail,
 } from "./outlook-graph.js";
+import { saveAttachment, savedReply } from "./save-attachment.js";
 import {
   createLoopFile,
   deleteLoopFile,
@@ -797,17 +795,13 @@ server.tool(
   async ({ messageId, attachmentId }) => {
     try {
       const attachment = await downloadAttachment(messageId, attachmentId);
-      const dir = join(tmpdir(), "outlook-attachments");
-      await mkdir(dir, { recursive: true });
-      const safeName = attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const filePath = join(dir, safeName);
-      await writeFile(filePath, Buffer.from(attachment.contentBytes, "base64"));
+      const filePath = await saveAttachment("outlook-attachments", attachment.name, Buffer.from(attachment.contentBytes, "base64"));
 
       return {
         content: [
           {
             type: "text" as const,
-            text: `Downloaded: ${attachment.name}\nType: ${attachment.contentType}\nSize: ${(attachment.size / 1024).toFixed(1)} KB\nSaved to: ${filePath}`,
+            text: savedReply(filePath, attachment.contentType, attachment.size),
           },
         ],
       };

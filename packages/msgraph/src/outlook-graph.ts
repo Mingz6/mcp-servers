@@ -2,6 +2,17 @@ import { getAccessToken } from "./auth.js";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 
+/**
+ * A mail, attachment or folder ID as one path segment, in the REST form Graph knows. An Outlook web link
+ * (the webLink the draft tools print) carries the EWS form in ItemID=, with "/" and "+" where REST has "-"
+ * and "_". encodeURIComponent alone is not enough: Graph decodes %2F before it splits the path, and the
+ * call 400s with "Resource not found for the segment" (personal mailbox, 2026-11-22). A REST-form ID
+ * goes out unchanged.
+ */
+export function idSegment(id: string): string {
+  return encodeURIComponent(id.replaceAll("/", "-").replaceAll("+", "_"));
+}
+
 async function graphFetch(
   path: string,
   params?: Record<string, string>,
@@ -187,7 +198,7 @@ export async function searchMail(
 
 export async function readMessage(messageId: string): Promise<MailDetail> {
   const data = await graphFetch(
-    `/me/messages/${encodeURIComponent(messageId)}`,
+    `/me/messages/${idSegment(messageId)}`,
     {
       $select:
         "id,subject,from,toRecipients,ccRecipients,receivedDateTime,body,isRead,hasAttachments,importance,conversationId",
@@ -249,7 +260,7 @@ export async function listFolderMessages(
   }
 
   const data = await graphFetch(
-    `/me/mailFolders/${encodeURIComponent(folder.id)}/messages`,
+    `/me/mailFolders/${idSegment(folder.id)}/messages`,
     params
   );
 
@@ -336,7 +347,7 @@ export interface MessageRef {
 }
 
 export async function getMessageRef(messageId: string): Promise<MessageRef> {
-  const data = await graphFetch(`/me/messages/${encodeURIComponent(messageId)}`, {
+  const data = await graphFetch(`/me/messages/${idSegment(messageId)}`, {
     $select: "id,internetMessageId,subject,from",
   });
   return {
@@ -372,7 +383,7 @@ export async function replyToMessage(
 ): Promise<{ id: string; webLink: string }> {
   const action = replyAll ? "createReplyAll" : "createReply";
   const reply = await graphPostJson<{ id: string; webLink: string; body: { contentType: string; content: string } }>(
-    `/me/messages/${encodeURIComponent(messageId)}/${action}`,
+    `/me/messages/${idSegment(messageId)}/${action}`,
     {}
   );
   const quoted = reply.body?.content ?? "";
@@ -380,11 +391,11 @@ export async function replyToMessage(
     reply.body?.contentType?.toLowerCase() === "html"
       ? insertAfterBodyTag(quoted, textToHtml(body))
       : `${body}\r\n\r\n${quoted}`;
-  await graphPatch(`/me/messages/${encodeURIComponent(reply.id)}`, {
+  await graphPatch(`/me/messages/${idSegment(reply.id)}`, {
     body: { contentType: reply.body?.contentType ?? "html", content },
   });
   if (!draft) {
-    await graphPostEmpty(`/me/messages/${encodeURIComponent(reply.id)}/send`);
+    await graphPostEmpty(`/me/messages/${idSegment(reply.id)}/send`);
   }
   return { id: reply.id, webLink: reply.webLink };
 }
@@ -436,7 +447,7 @@ export async function listAttachments(
   messageId: string
 ): Promise<AttachmentInfo[]> {
   const data = await graphFetch(
-    `/me/messages/${encodeURIComponent(messageId)}/attachments`,
+    `/me/messages/${idSegment(messageId)}/attachments`,
     { $select: "id,name,contentType,size,isInline" }
   );
 
@@ -454,7 +465,7 @@ export async function downloadAttachment(
   attachmentId: string
 ): Promise<AttachmentContent> {
   const data = await graphFetch(
-    `/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`
+    `/me/messages/${idSegment(messageId)}/attachments/${idSegment(attachmentId)}`
   );
 
   return {
@@ -470,7 +481,7 @@ export async function downloadAttachment(
 export async function markAsRead(messageIds: string[]): Promise<number> {
   let count = 0;
   for (const id of messageIds) {
-    await graphPatch(`/me/messages/${encodeURIComponent(id)}`, {
+    await graphPatch(`/me/messages/${idSegment(id)}`, {
       isRead: true,
     });
     count++;

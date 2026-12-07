@@ -28,13 +28,17 @@ function latestRunTimestamp(db: Database.Database): string | null {
   }
 }
 
-function ageHours(timestamp: string | null): number {
-  if (!timestamp) return Infinity;
-  const then = new Date(timestamp).getTime();
-  return Number.isNaN(then) ? Infinity : (Date.now() - then) / (1000 * 60 * 60);
+/** Epoch ms of a worker-run timestamp; -Infinity when there is none or it can't be parsed, so it counts as oldest. */
+function runTimeMs(timestamp: string | null): number {
+  const then = timestamp ? new Date(timestamp).getTime() : NaN;
+  return Number.isNaN(then) ? -Infinity : then;
 }
 
-function attemptFetch(dbPath: string): { succeeded: boolean; detail: string } {
+function ageHours(timestamp: string | null): number {
+  return (Date.now() - runTimeMs(timestamp)) / (1000 * 60 * 60);
+}
+
+function attemptFetch(dbPath: string, localLatest: string | null): { succeeded: boolean; detail: string } {
   const tmpPath = `${dbPath}.fetching-${process.pid}`;
   try {
     execFileSync(
@@ -43,10 +47,19 @@ function attemptFetch(dbPath: string): { succeeded: boolean; detail: string } {
       { timeout: 15000, stdio: "pipe" }
     );
 
-    // Sanity-check before trusting it — don't swap in a partial/corrupt file.
-    const test = new Database(tmpPath, { readonly: true });
-    test.prepare("SELECT COUNT(*) FROM worker_runs").get();
-    test.close();
+    // Sanity-check before trusting it — don't swap in a partial/corrupt file, nor one older than the local
+    // copy (an emptied or restored db on the Mac Mini would replace servable data with worse).
+    const fetched = new Database(tmpPath, { readonly: true });
+    let fetchedLatest: string | null;
+    try {
+      fetched.prepare("SELECT COUNT(*) FROM worker_runs").get();
+      fetchedLatest = latestRunTimestamp(fetched);
+    } finally {
+      fetched.close();
+    }
+    if (runTimeMs(fetchedLatest) < runTimeMs(localLatest)) {
+      throw new Error(`its copy is older, last worker run ${fetchedLatest ?? "none"}; kept the local one`);
+    }
 
     renameSync(tmpPath, dbPath);
     reopenDb();
@@ -98,7 +111,7 @@ export function getFreshDb(): FreshDbResult {
   if (!throttled) {
     fetchAttempted = true;
     lastFetchAttemptAt = now;
-    const result = attemptFetch(getDbPath());
+    const result = attemptFetch(getDbPath(), timestamp);
     fetchDetail = result.detail;
     if (result.succeeded) {
       db = getDb();

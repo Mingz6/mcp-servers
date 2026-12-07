@@ -25,9 +25,11 @@ npm run build
 GITHUB_TOKEN=ghp_xxx node dist/index.js
 ```
 
+Tests: `npm test`. Each test starts the server over stdio with GitHub stubbed and a temp `HOME`, so nothing reaches the network or your real watchlist.
+
 ## Config
 
-Watchlist stored at `~/.config/flywheel/repos.json`. The server manages this file — add/remove/retire repos via the MCP tools.
+Watchlist stored at `~/.config/flywheel/repos.json`. The server manages this file — add/remove/retire repos via the MCP tools. Writes go to a temp file and are renamed into place, one change at a time per server. A repo is tracked once, under `https://github.com/{owner}/{repo}`, whatever spelling of its URL was added, and each name is used by one repo only.
 
 ## Growth Score
 

@@ -53,6 +53,7 @@ inbox-management replacement.
 ```
 
 4. Reload VS Code, then call any `imap_*` tool once to confirm the connection (a clear error is returned if the password/host is wrong — there's no interactive device-code flow to complete, unlike `outlook`).
+   If `GMAIL_APP_PASSWORD` isn't set where the client starts the server, the client passes `${GMAIL_APP_PASSWORD}` through as text. The server then says which variable is unset and doesn't try the login, instead of Gmail's "Invalid credentials", which reads like a revoked app password.
 
 Each mcp.json entry is a fully separate stdio process — running Gmail and QQ Mail simultaneously just means two entries pointing at the same `run.sh` with different env blocks. No shared state between them (unlike the Outlook package, there's no on-disk token cache to collide over).
 
