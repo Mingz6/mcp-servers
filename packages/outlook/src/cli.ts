@@ -18,17 +18,32 @@
 //                                       at most 15 MB; prints {mime, bytes}
 //
 // Exit 3 with "signIn": true when the sign-in has lapsed (cli.sh login signs in again), 1 for any other failure.
+//
+// For src/cli.test.ts only, the read commands take two settings from the environment:
+//   OUTLOOK_HQ_GRAPH_BASE=http://127.0.0.1:PORT  a fake Graph on this Mac. Anything else is refused (exit 1). With it
+//                                               no sign-in is read and the token sent is a stand-in, so the real one
+//                                               never goes to a local port.
+//   OUTLOOK_HQ_READ_LIMIT_MS=N                    give up sooner than 20 s (never later).
 
 import { writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { readAttachments } from "./attachments.js";
 import { emit } from "./emit.js";
+import type { Fetch } from "./reader.js";
 
 process.env.OUTLOOK_MCP_SILENT_ONLY = "1";
 
 const READ_LIMIT_MS = 20_000;
 // A search query as the panel sends it: 2 to 80 characters, no control character.
 const QUERY = /^[^\u0000-\u001f\u007f]{2,80}$/u;
+const GRAPH_ORIGIN = "https://graph.microsoft.com";
+const LOCAL_GRAPH = /^http:\/\/127\.0\.0\.1:\d{1,5}$/;
+
+/** 20 s, or a shorter limit from OUTLOOK_HQ_READ_LIMIT_MS; a bad or longer one is the 20 s. */
+function readLimit(): number {
+  const ms = Number(process.env.OUTLOOK_HQ_READ_LIMIT_MS ?? "");
+  return Number.isInteger(ms) && ms > 0 ? Math.min(ms, READ_LIMIT_MS) : READ_LIMIT_MS;
+}
 
 function out(result: Record<string, unknown>, code: number): never {
   console.log(JSON.stringify(result));
@@ -68,17 +83,23 @@ async function main(): Promise<void> {
 
   if (cmd === "threads" || cmd === "mail-thread" || cmd === "search-mail" || cmd === "media") {
     // The panel asks again in a minute or two, so a read that hangs is given up here, not left waiting on Graph.
-    setTimeout(() => out({ ok: false, error: `no answer from Graph in ${READ_LIMIT_MS / 1000} s` }, 1), READ_LIMIT_MS).unref();
-    const n = Number.parseInt(opts.mails?.[0] ?? "80", 10);
+    const limit = readLimit();
+    setTimeout(() => out({ ok: false, error: `no answer from Graph in ${limit / 1000} s` }, 1), limit).unref();
+    const local = process.env.OUTLOOK_HQ_GRAPH_BASE ?? "";
+    if (local && !LOCAL_GRAPH.test(local)) out({ ok: false, error: "OUTLOOK_HQ_GRAPH_BASE must be http://127.0.0.1:PORT" }, 1);
+    const n =Number.parseInt(opts.mails?.[0] ?? "80", 10);
     if (!Number.isInteger(n) || n < 1) out({ ok: false, error: "bad --mails" }, 1);
     const top = Number.parseInt(opts.top?.[0] ?? "25", 10);
     if (!Number.isInteger(top) || top < 1) out({ ok: false, error: "bad --top" }, 1);
     const q = cmd === "search-mail" ? need("q") : "";
     if (cmd === "search-mail" && !QUERY.test(q)) out({ ok: false, error: "bad --q" }, 1);
-    // Imported after the env above is set: auth.ts reads it when it loads.
-    const { getAccessToken } = await import("./auth.js");
     const { createReader } = await import("./reader.js");
-    const reader = createReader({ fetch: globalThis.fetch, token: getAccessToken });
+    // The fake Graph gets the same GET-only calls (reader.ts checks each before this sees it), at its own address.
+    const toLocal: Fetch = (url, init) => globalThis.fetch(local + url.slice(GRAPH_ORIGIN.length), init);
+    const reader = local
+      ? createReader({ fetch: toLocal, token: async () => "local-stand-in" })
+      : // Imported after the env above is set: auth.ts reads it when it loads.
+        createReader({ fetch: globalThis.fetch, token: (await import("./auth.js")).getAccessToken });
     if (cmd === "media") {
       // Every id is checked before the sign-in is looked at, so a bad one never costs a token.
       const { MEDIA_IDS, MediaRefused } = await import("./reader.js");
