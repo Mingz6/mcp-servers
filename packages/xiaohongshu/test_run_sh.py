@@ -29,10 +29,18 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"xiaohongshu"}}}'
 """
 
 # Stands in for the system python3 when run.sh creates the venv: it lays down the fake pip and python, after emptying
-# the folder first when asked to, as `python3 -m venv --clear` does.
+# the folder first when asked to, as `python3 -m venv --clear` does. Like the real one, --clear on a symlinked .venv
+# empties the folder the link points to and then fails, since .venv can't be made a folder.
 FAKE_PYTHON3 = """#!/bin/bash
 echo "python3 $*" >> "$CALLS"
-case " $* " in *" --clear "*) rm -rf .venv ;; esac
+case " $* " in *" --clear "*)
+  if [ -L .venv ]; then
+    for f in .venv/* .venv/.[!.]*; do if [ -e "$f" ] || [ -L "$f" ]; then rm -rf "$f"; fi; done
+    echo "Error: Unable to create directory '.venv'" >&2
+    exit 1
+  fi
+  rm -rf .venv ;;
+esac
 mkdir -p .venv/bin
 cp "$FAKES/pip" "$FAKES/python" .venv/bin/
 """
@@ -149,6 +157,35 @@ class RunShTest(unittest.TestCase):
         self.assertTrue(any(c.startswith("python3 -m venv") for c in self.calls_made()), self.calls_made())
         self.assertEqual(len(self.pip_calls()), 2, self.calls_made())
         self.assertEqual(self.calls_made()[-1], "python mcp_server.py")
+
+    def symlinked_venv(self, *tools: str) -> Path:
+        """A .venv that is a symlink to a venv kept elsewhere, holding only `tools` and a file of its own."""
+        shared = self.tmp / "shared-venv"
+        (shared / "bin").mkdir(parents=True)
+        for tool in tools:
+            shutil.copy2(self.fakes / tool, shared / "bin" / tool)
+        (shared / "precious.txt").write_text("keep")
+        (self.pkg / ".venv").symlink_to(shared)
+        return shared
+
+    def test_symlinked_venv_that_cannot_run_is_left_alone(self) -> None:
+        # A worktree's .venv linked to the main clone's venv, or a shared `uv venv` with no pip: rebuilding it with
+        # --clear emptied the folder the link points to, then failed, so every later start failed too.
+        shared = self.symlinked_venv("python")
+        r = self.start()
+        self.assertTrue((shared / "precious.txt").exists(), "the linked folder was emptied")
+        self.assertTrue((shared / "bin" / "python").exists(), "the linked folder was emptied")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(".venv is a symlink", r.stderr)
+        self.assertFalse(any(c.startswith("python3 ") for c in self.calls_made()), self.calls_made())
+        self.assertNotIn("python mcp_server.py", self.calls_made())
+
+    def test_symlinked_venv_that_runs_still_starts(self) -> None:
+        shared = self.symlinked_venv("python", "pip")
+        r = self.start()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls_made()[-1], "python mcp_server.py")
+        self.assertTrue((shared / "precious.txt").exists())
 
     def test_first_install_keeps_stdout_for_the_server(self) -> None:
         # No venv yet: run.sh builds one. Only the server's JSON-RPC may reach stdout.

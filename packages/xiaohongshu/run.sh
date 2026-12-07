@@ -10,7 +10,13 @@ STAMP=.venv/.requirements-installed
 
 # Build the venv again, stamp and all, when it can't run: a `python3 -m venv` cut off before ensurepip leaves
 # bin/python with no pip, and a Homebrew upgrade can remove the python that bin/python links to.
+# Never when .venv is a symlink: --clear empties the folder the link points to (another clone's venv, a shared one).
 if [ ! -x .venv/bin/python ] || [ ! -x .venv/bin/pip ]; then
+  if [ -L .venv ]; then
+    echo "run.sh: .venv is a symlink to $(readlink .venv) with no working bin/python and bin/pip; not rebuilding it," \
+      "since that would empty the folder it points to. Repair that venv, or remove the link to get a venv of its own." >&2
+    exit 1
+  fi
   python3 -m venv --clear .venv >&2
 fi
 if [ ! -f "$STAMP" ] || [ requirements.txt -nt "$STAMP" ]; then
