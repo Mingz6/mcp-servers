@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:net";
-import { listInbox } from "./imap-client.js";
+import { checkSearch, listInbox } from "./imap-client.js";
 
 // A port that takes the TCP connection and hangs up at once, counting who knocked: enough to tell "the
 // login was tried" from "it never left this machine", with no TLS or IMAP on the other end.
@@ -108,6 +108,16 @@ test("a password with ${x} inside it is a password, not a placeholder, and no pa
   } finally {
     server.close();
   }
+});
+
+test("a search with no answer at all is an error, not an empty mailbox", () => {
+  // imapflow's search() returns undefined, not false, when no mailbox is selected any more (the connection closed after
+  // the lock was taken). Passed on as a list, mark_read called every UID "not found" and listInbox threw a TypeError.
+  for (const answer of [undefined, false] as const) {
+    assert.throws(() => checkSearch(answer, "UID"), /The UID search failed/, String(answer));
+  }
+  assert.deepEqual(checkSearch([], "UID"), []);
+  assert.deepEqual(checkSearch([1000, 1010], "UID"), [1000, 1010]);
 });
 
 test("a missing password is still reported as missing", async () => {
