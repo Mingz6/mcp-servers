@@ -17,7 +17,7 @@ MCP server for flywheel knowledge aggregation — repo tracking, change detectio
 
 ## Setup
 
-Requires `GITHUB_TOKEN` env var with `public_repo` scope.
+The GitHub tools need a `GITHUB_TOKEN` env var with `public_repo` scope: set it in the server's `mcp.json` entry, or in `packages/flywheel/.env`, which `run.sh` reads. Without it the server still starts: `flywheel_list_repos`, `flywheel_retire_repo` and `flywheel_remove_repo` work, and a tool that calls GitHub returns an error that says the token is missing.
 
 ```bash
 npm run build

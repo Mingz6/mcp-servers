@@ -2,15 +2,20 @@ import { parseOwnerRepo } from "./repos.js";
 
 const GITHUB_API = "https://api.github.com";
 
-function getToken(): string {
+export const MISSING_TOKEN =
+  "GITHUB_TOKEN is not set. Give the flywheel server a token with `public_repo` scope " +
+  "(the env of its mcp.json entry, or packages/flywheel/.env for run.sh); see packages/flywheel/README.md.";
+
+// The server starts without a token so the watchlist tools still work; a GitHub call fails here instead.
+export function requireGitHubToken(): string {
   const token = process.env.GITHUB_TOKEN;
-  if (!token) throw new Error("GITHUB_TOKEN environment variable not set");
+  if (!token) throw new Error(MISSING_TOKEN);
   return token;
 }
 
 function headers(): Record<string, string> {
   return {
-    Authorization: `Bearer ${getToken()}`,
+    Authorization: `Bearer ${requireGitHubToken()}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "mcp-flywheel/1.0",

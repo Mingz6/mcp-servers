@@ -2,8 +2,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
+    MISSING_TOKEN,
     compareCommits,
     getLatestSha,
+    requireGitHubToken,
     searchRepos
 } from "./github.js";
 import {
@@ -64,6 +66,8 @@ server.tool(
   },
   async ({ repo }) => {
     try {
+      // Checked once up front: the loop below turns each repo's error into a row of its own.
+      requireGitHubToken();
       const data = await loadRepos();
 
       if (repo !== undefined) {
@@ -297,6 +301,8 @@ server.tool(
   },
   async ({ queries, growthThreshold }) => {
     try {
+      // The scout keeps going past a failed check or search, so a missing token would give an empty report.
+      requireGitHubToken();
       const report = await runScout(queries, growthThreshold);
       const text = formatScoutReport(report);
       return { content: [{ type: "text" as const, text }] };
@@ -379,13 +385,10 @@ server.tool(
 // --- Start Server ---
 
 async function main() {
-  // Fail fast on missing required env so we don't surface auth errors mid-tool-call.
+  // No exit here: a server that dies at start only shows "Connection closed" in the client.
+  // Without a token the GitHub tools return MISSING_TOKEN as their error.
   if (!process.env.GITHUB_TOKEN) {
-    console.error(
-      "[flywheel] GITHUB_TOKEN is not set. Export a token with `public_repo` scope " +
-        "in your shell (.zshrc) or via mcp.json env. See packages/flywheel/README.md."
-    );
-    process.exit(1);
+    console.error(`[flywheel] ${MISSING_TOKEN} The watchlist tools work; the GitHub tools will fail.`);
   }
 
   const transport = new StdioServerTransport();
