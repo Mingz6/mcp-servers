@@ -67,7 +67,8 @@ interface Harness {
 const made: string[] = [];
 after(() => Promise.all(made.map((dir) => rm(dir, { recursive: true, force: true }))));
 
-async function startHarness(scenario: Scenario, extraEnv: Record<string, string> = {}): Promise<Harness> {
+// An undefined value in extraEnv leaves that variable out of the server's environment.
+async function startHarness(scenario: Scenario, extraEnv: Record<string, string | undefined> = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), "flywheel-test-"));
   made.push(dir);
   const home = join(dir, "home");
@@ -80,7 +81,7 @@ async function startHarness(scenario: Scenario, extraEnv: Record<string, string>
 
   let client: Client;
   async function connect() {
-    const env: Record<string, string> = {
+    const env = {
       PATH: process.env.PATH ?? "",
       HOME: home,
       GITHUB_TOKEN: "test-token",
@@ -91,7 +92,7 @@ async function startHarness(scenario: Scenario, extraEnv: Record<string, string>
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: ["--import", stubFile, SERVER],
-      env,
+      env: Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined)),
       stderr: "ignore",
     });
     client = new Client({ name: "flywheel-test", version: "1.0.0" });
@@ -255,6 +256,46 @@ test("check_updates with an empty repo name is refused instead of checking every
     const res = await h.call("flywheel_check_updates", { repo: "" });
     assert.equal(res.isError, true, res.text);
     assert.equal((await h.requests()).length, before, "GitHub was called");
+  } finally {
+    await h.close();
+  }
+});
+
+test("with no GITHUB_TOKEN the server still starts: the watchlist works, GitHub tools say the token is missing", async () => {
+  // Before, the server exited at start, so the client only saw "Connection closed" and never the reason.
+  const h = await startHarness(TWO_REPOS, { GITHUB_TOKEN: undefined });
+  try {
+    await h.writeRepos({
+      repos: ["a", "b"].map((name) => ({ url: `https://github.com/o/${name}`, name, category: "mcp", why: "x", status: "active", addedBy: "human", addedAt: "2026-01-01T00:00:00Z", lastChecked: "2026-01-01T00:00:00Z", lastCommitSha: `${name}0`, checkFrequency: "weekly" })),
+    });
+    const list = await h.call("flywheel_list_repos");
+    assert.equal(list.isError, false, list.text);
+    assert.match(list.text, /\[a\]\(https:\/\/github\.com\/o\/a\)/);
+
+    // Each GitHub tool fails once, with the fix in the message, and no repo turns into its own error row.
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ["flywheel_check_updates", {}],
+      ["flywheel_check_updates", { repo: "a" }],
+      ["flywheel_get_changes", { repo: "a" }],
+      ["flywheel_add_repo", addArgs("https://github.com/o/c", "c")],
+      ["flywheel_scout", { queries: ["mcp"] }],
+      ["flywheel_search", { query: "mcp" }],
+    ];
+    for (const [name, args] of calls) {
+      const res = await h.call(name, args);
+      assert.equal(res.isError, true, `${name}: ${res.text}`);
+      assert.equal(res.text.match(/GITHUB_TOKEN is not set/g)?.length, 1, `${name}: ${res.text}`);
+    }
+    assert.deepEqual(await h.requests(), [], "GitHub was called without a token");
+
+    const saved = await h.readRepos();
+    assert.deepEqual(saved.repos.map((r) => [r.name, r.lastCommitSha, r.lastChecked]), [
+      ["a", "a0", "2026-01-01T00:00:00Z"],
+      ["b", "b0", "2026-01-01T00:00:00Z"],
+    ], "a failed check or add changed the watchlist");
+
+    const retire = await h.call("flywheel_retire_repo", { repo: "b", reason: "test" });
+    assert.equal(retire.isError, false, retire.text);
   } finally {
     await h.close();
   }
