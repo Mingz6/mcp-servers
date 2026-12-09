@@ -337,9 +337,9 @@ test("a line break in a message, name or file name cannot fake another message",
 
 test("messages sent in the same millisecond keep Discord's order", async () => {
   // Same timestamp; IDs past 2^53, so Number() would make them equal too.
-  const older = msg("1400000000000000001", "first", "2026-12-09T01:00:00.123000+00:00");
-  const newer = msg("1400000000000000002", "second", "2026-12-09T01:00:00.123000+00:00");
-  const target = msg("1400000000000000003", "third", "2026-12-09T01:00:00.123000+00:00");
+  const older = msg("1400000000000000001", "msg-one", "2026-12-09T01:00:00.123000+00:00");
+  const newer = msg("1400000000000000002", "msg-two", "2026-12-09T01:00:00.123000+00:00");
+  const target = msg("1400000000000000003", "msg-three", "2026-12-09T01:00:00.123000+00:00");
   const h = await startHarness();
   h.route = (path, query) => {
     if (path === `/api/v10/channels/${CHANNEL}/messages`)
@@ -349,9 +349,9 @@ test("messages sent in the same millisecond keep Discord's order", async () => {
   };
   try {
     const read = await h.call("discord_user_read_messages", { channelId: CHANNEL });
-    assert.deepEqual(read.text.match(/first|second|third/g), ["first", "second", "third"], read.text);
+    assert.deepEqual(read.text.match(/msg-(?:one|two|three)/g), ["msg-one", "msg-two", "msg-three"], read.text);
     const ctx = await h.call("discord_user_get_thread_context", { channelId: CHANNEL, messageId: target.id });
-    assert.deepEqual(ctx.text.match(/first|second|third/g), ["first", "second", "third"], ctx.text);
+    assert.deepEqual(ctx.text.match(/msg-(?:one|two|three)/g), ["msg-one", "msg-two", "msg-three"], ctx.text);
   } finally {
     await h.close();
   }
@@ -402,6 +402,19 @@ test("held: two cursors refused, empty cursors ignored, unknown channel named", 
     const noGuild = await h.call("discord_user_list_channels", {});
     assert.equal(noGuild.isError, true);
     assert.match(noGuild.text, /guildId required/);
+
+    const hitsBefore = h.hits.length;
+    for (const [name, args] of [
+      ["discord_user_search", { guildId: GUILD, has: "pdf" }],
+      ["discord_user_search", { guildId: GUILD, offset: -1 }],
+      ["discord_user_read_messages", { channelId: CHANNEL, count: 0 }],
+      ["discord_user_read_messages", { channelId: CHANNEL, count: 101 }],
+      ["discord_user_list_dms", { count: 51 }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const r = await h.call(name, args);
+      assert.equal(r.isError, true, `${name} ${JSON.stringify(args)} should be refused: ${r.text}`);
+    }
+    assert.equal(h.hits.length, hitsBefore, "no refused call may reach Discord");
   } finally {
     await h.close();
   }

@@ -23,7 +23,7 @@ Needs Node 22 or newer (CI runs 22 and 24). This part needs no accounts:
 git clone https://github.com/Mingz6/mcp-servers.git && cd mcp-servers
 npm ci
 npm run build   # every Node server, TypeScript strict
-npm test        # brain-mcp, msgraph and outlook unit tests
+npm test        # unit tests of every Node package that has them
 npm run demo    # brain-mcp on examples/sample-brain, two tool calls over stdio
 ```
 

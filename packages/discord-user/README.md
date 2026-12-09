@@ -26,7 +26,7 @@ There are no `send_message`, `edit_message`, `delete_message`, or `add_reaction`
 
 | Risk | Severity | Mitigation in this package |
 |---|---|---|
-| ToS violation (account ban) | High in theory, low in practice for read-only | Zero write traffic, conservative pacing (250 ms min gap), realistic User-Agent matching desktop client |
+| ToS violation (account ban) | High in theory, low in practice for read-only | Zero write traffic, conservative pacing (250 ms min gap, also between calls made at once), a rate limit over 10 s fails the call with Discord's retry time instead of retrying, realistic User-Agent matching desktop client |
 | Token leak | Critical | `.env` gitignored, never logged, `.env.example` does not contain a real value |
 | Compromised LLM exfiltrates token | High | Token only in env var, never echoed in tool output. Still: don't run untrusted MCP servers alongside this one |
 | Multi-account confusion | Medium | `discord_user_whoami` on every session start (logs to stderr) |
@@ -75,6 +75,14 @@ npm run build
 ```
 
 Reload VS Code window. The 7 read-only tools will appear.
+
+### 5. Test
+
+```bash
+npm test
+```
+
+Runs the real server over stdio against a fake Discord API on 127.0.0.1; no token or network needed.
 
 ## Typical workflow
 

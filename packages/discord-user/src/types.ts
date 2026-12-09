@@ -32,6 +32,7 @@ export interface Channel {
   topic?: string | null;
   recipients?: User[];
   position?: number;
+  last_message_id?: string | null;
 }
 
 export interface Attachment {
