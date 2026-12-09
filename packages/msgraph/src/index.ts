@@ -29,7 +29,7 @@ import {
   searchMail,
   sendMail,
 } from "./outlook-graph.js";
-import { saveAttachment, savedReply } from "./save-attachment.js";
+import { fileName, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
 import {
   createLoopFile,
   deleteLoopFile,
@@ -761,10 +761,12 @@ server.tool(
         };
       }
 
+      // The name a download saves the file as, and only the MIME type: the sender picks both, and an agent may build a
+      // command from this list.
       const lines = attachments.map((a, i) => {
         const sizeKb = (a.size / 1024).toFixed(1);
         const inline = a.isInline ? " (inline)" : "";
-        return `${i + 1}. ${a.name}${inline}\n   Type: ${a.contentType} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
+        return `${i + 1}. ${fileName(a.name)}${inline}\n   Type: ${mimeType(a.contentType)} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
       });
 
       return {

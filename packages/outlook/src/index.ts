@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { createDraft, deleteDrafts, downloadAttachment, listAttachments, listFolderMessages, listInbox, listUnread, markAsRead, readMessage, replyToMessage, searchMail, sendMail } from "./graph.js";
-import { saveAttachment, savedReply } from "./save-attachment.js";
+import { fileName, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "outlook",
@@ -270,10 +270,12 @@ server.tool(
         };
       }
 
+      // The name a download saves the file as, and only the MIME type: the sender picks both, and an agent may build a
+      // command from this list.
       const lines = attachments.map((a, i) => {
         const sizeKb = (a.size / 1024).toFixed(1);
         const inline = a.isInline ? " (inline)" : "";
-        return `${i + 1}. ${a.name}${inline}\n   Type: ${a.contentType} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
+        return `${i + 1}. ${fileName(a.name)}${inline}\n   Type: ${mimeType(a.contentType)} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
       });
 
       return {
