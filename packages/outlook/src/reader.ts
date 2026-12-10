@@ -8,6 +8,8 @@
 // What leaves here is plain text cut to a size and attachment names; HTML never does, and an image's bytes only through
 // readMedia, one image the panel asked for, checked first.
 
+import { idSegment } from "./id-segment.js";
+
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 const PREVIEW_CHARS = 200;
 const MAIL_CHARS = 12000;
@@ -335,7 +337,7 @@ export function createReader(deps: ReaderDeps) {
     // One at a time: Outlook takes 4 requests at once per mailbox, and the Mini's readers share it.
     for (const msg of withFiles) {
       try {
-        const data = await graphGet(`/me/messages/${encodeURIComponent(msg.id)}/attachments`, { $select: "id,name,contentType,size,isInline" });
+        const data = await graphGet(`/me/messages/${idSegment(msg.id)}/attachments`, { $select: "id,name,contentType,size,isInline" });
         files.set(msg.id, mailAttachments(msg.id, data.value || []));
       } catch {
         // The mail keeps "附件在 Outlook 里看".
@@ -352,7 +354,7 @@ export function createReader(deps: ReaderDeps) {
     const text = { Prefer: 'outlook.body-content-type="text"' };
     const [me, mail] = await Promise.all([
       myMail(),
-      graphGet(`/me/messages/${encodeURIComponent(messageId)}`, {
+      graphGet(`/me/messages/${idSegment(messageId)}`, {
         $select: "id,conversationId,subject,from,receivedDateTime,sentDateTime,body,bodyPreview,hasAttachments,isDraft,webLink",
       }, text),
     ]);
@@ -398,7 +400,7 @@ export function createReader(deps: ReaderDeps) {
 
   /** One attached image's bytes and its type, or MediaRefused: one GET, read no further than 15 MB. */
   async function readMedia(messageId: string, attachmentId: string): Promise<{ mime: string; data: Buffer }> {
-    const url = `${GRAPH_BASE}/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/$value`;
+    const url = `${GRAPH_BASE}/me/messages/${idSegment(messageId)}/attachments/${idSegment(attachmentId)}/$value`;
     const response = await withRetry(async () => {
       const token = await deps.token();
       const r = await get(url, { method: "GET", headers: { Authorization: `Bearer ${token}` } });
@@ -418,7 +420,7 @@ export function createReader(deps: ReaderDeps) {
   async function sameConversation(ref: string, messageId: string): Promise<boolean> {
     if (ref === messageId) return true;
     const conversation = async (id: string) => {
-      const mail = await graphGet(`/me/messages/${encodeURIComponent(id)}`, { $select: "conversationId" });
+      const mail = await graphGet(`/me/messages/${idSegment(id)}`, { $select: "conversationId" });
       return typeof mail?.conversationId === "string" ? mail.conversationId : "";
     };
     const [a, b] = await Promise.all([conversation(ref), conversation(messageId)]);

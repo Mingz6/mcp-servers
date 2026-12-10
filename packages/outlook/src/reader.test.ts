@@ -271,7 +271,7 @@ test("an attached image: one GET of its bytes, kept only when its first bytes sa
   assert.deepEqual([got.mime, got.data.length], ["image/jpeg", JPEG.length], "by its bytes, not the header");
   assert.equal(g.calls.length, 1);
   assert.equal(g.calls[0].method, "GET");
-  assert.equal(g.calls[0].url.href, `${GRAPH}/me/messages/${encodeURIComponent(MAIL_ID)}/attachments/AQMk%2FATT1%3D/$value`);
+  assert.equal(g.calls[0].url.href, `${GRAPH}/me/messages/${encodeURIComponent(MAIL_ID)}/attachments/AQMk-ATT1%3D/$value`);
   assert.equal(g.calls[0].headers.Authorization, "Bearer tok");
   for (const bytes of [Buffer.from("<svg onload=alert(1)>"), Buffer.from([0x42, 0x4d, 0, 0]), Buffer.alloc(0)]) {
     const bad = bytesGraph([bytes], { "content-type": "image/svg+xml" });
@@ -360,4 +360,51 @@ test("every request of every read goes through readOnlyFetch: what reaches the n
     assert.equal(s.method, "GET", s.path);
     assert.equal(s.frozen, true, `${s.path} came through readOnlyFetch`);
   }
+});
+
+// Made up. The EWS form, the one an Outlook web link carries in ItemID=, and the REST form Graph knows the same mail
+// by: "/" becomes "-", "+" becomes "_". Graph decodes %2F back to "/" before it splits the path, so an ID that still
+// has "/" or "+" in it 400s with "Resource not found for the segment".
+const EWS_MAIL = "AQMkADAwATNi/ZmYAZC0x+ZGI5LTJi/NjktMDAC+LTAwCgBG==";
+const REST_MAIL = "AQMkADAwATNi-ZmYAZC0x_ZGI5LTJi-NjktMDAC_LTAwCgBG==";
+const EWS_OTHER = "AQMkADAwATNi/OTHER+ZGI5LTJi/NjktMDAC+LTAwCgBG==";
+const REST_OTHER = "AQMkADAwATNi-OTHER_ZGI5LTJi-NjktMDAC_LTAwCgBG==";
+const EWS_FILE = "AAMkAGUz/Y5QK+jAAABEgAQ=";
+const REST_FILE = "AAMkAGUz-Y5QK_jAAABEgAQ=";
+
+/** The paths a call sent, percent-decoded the way Graph does before it splits them on "/". */
+const sentPaths = (calls: Call[]) => calls.map((c) => decodeURIComponent(c.url.pathname));
+
+test("mail-thread sends the REST form of an ID with / and +: the mail, and its attachment list", async () => {
+  const { fetch, calls } = fakeGraph((u) => {
+    const path = decodeURIComponent(u.pathname);
+    if (path === "/v1.0/me") return { body: { userPrincipalName: "me@example.test" } };
+    if (path === `/v1.0/me/messages/${REST_MAIL}`) return { body: mail(REST_MAIL, "c1", "2026-12-04T10:00:00Z", { hasAttachments: true, uniqueBody: { contentType: "text", content: "hi" } }) };
+    if (path === "/v1.0/me/messages") return { body: { value: [mail(REST_MAIL, "c1", "2026-12-04T10:00:00Z", { hasAttachments: true, uniqueBody: { contentType: "text", content: "hi" } })] } };
+    if (path === `/v1.0/me/messages/${REST_MAIL}/attachments`) return { body: { value: [{ id: "A1", name: "a.pdf", size: 5 }] } };
+    return { status: 400, body: { error: { message: "Resource not found for the segment" } } };
+  });
+  const read = await createReader({ fetch, token: async () => "tok", retryMs: 1 }).readMailThread(EWS_MAIL);
+  assert.equal(read.messages.length, 1);
+  assert.equal(read.messages[0].attachments.length, 1, "the attachment lookup reached Graph");
+  for (const path of sentPaths(calls)) assert.doesNotMatch(path.replace(/^\/v1\.0\/me\/messages\//, "").split("/")[0], /[/+]/, path);
+  assert.ok(sentPaths(calls).includes(`/v1.0/me/messages/${REST_MAIL}`));
+  assert.ok(sentPaths(calls).includes(`/v1.0/me/messages/${REST_MAIL}/attachments`));
+  assert.ok(calls.every((c) => !/%2F|\+/i.test(c.url.pathname)), "no / or + survives in any request path");
+});
+
+test("media sends the REST form of both the mail ID and the attachment ID", async () => {
+  const g = bytesGraph([JPEG], {});
+  await createReader({ fetch: g.fetch, token: async () => "tok", retryMs: 1 }).readMedia(EWS_MAIL, EWS_FILE);
+  assert.equal(g.calls.length, 1);
+  assert.equal(decodeURIComponent(g.calls[0].url.pathname), `/v1.0/me/messages/${REST_MAIL}/attachments/${REST_FILE}/$value`);
+  assert.doesNotMatch(g.calls[0].url.pathname, /%2F|\+/i);
+});
+
+test("the conversation check sends the REST form of both mail IDs", async () => {
+  const { fetch, calls } = fakeGraph((u) => ({ body: { conversationId: "conv-1" } }));
+  const reader = createReader({ fetch, token: async () => "tok", retryMs: 1 });
+  assert.equal(await reader.sameConversation(EWS_MAIL, EWS_OTHER), true);
+  assert.deepEqual(sentPaths(calls).sort(), [`/v1.0/me/messages/${REST_MAIL}`, `/v1.0/me/messages/${REST_OTHER}`].sort());
+  assert.ok(calls.every((c) => !/%2F|\+/i.test(c.url.pathname)));
 });
