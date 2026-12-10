@@ -48,7 +48,7 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: packages/imessage/requirements.txt
-      # Only what the tested modules import; wechat's pilk has no Linux wheel.
+      # Only what the tested modules import.
       - run: pip install -r packages/imessage/requirements.txt
       - name: Compile every Python server
         run: python -m compileall -q packages/imessage packages/linkedin packages/telegram packages/wechat packages/xiaohongshu
