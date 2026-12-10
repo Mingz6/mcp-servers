@@ -3,7 +3,7 @@
 [![CI](https://github.com/Mingz6/mcp-servers/actions/workflows/ci.yml/badge.svg)](https://github.com/Mingz6/mcp-servers/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-MCP (Model Context Protocol) servers I maintain so an AI assistant (GitHub Copilot in VS Code, or any other MCP client) can use the same inboxes and tools I use every day: Teams, Outlook, iMessage, WhatsApp, WeChat, Telegram, Discord, LinkedIn, Xiaohongshu, IMAP mail, a Markdown knowledge wiki and a job runner.
+MCP (Model Context Protocol) servers I maintain so an AI assistant (GitHub Copilot in VS Code, or any other MCP client) can use the same inboxes and tools I use every day: Teams, Outlook, iMessage, WhatsApp, Telegram, Discord, LinkedIn, Xiaohongshu, IMAP mail, a Markdown knowledge wiki and a job runner.
 
 ![npm run demo: brain-mcp answers a search and a backlinks query over stdio](docs/demo.gif)
 
@@ -13,7 +13,7 @@ Write-up: [mingz.dev/projects/mcp-servers](https://mingz.dev/projects/mcp-server
 
 ## Why it exists
 
-I use an AI assistant for the routine parts of my day: a morning scan of every channel, first drafts of replies that I review before they go out, PR review asks, a task board. An assistant is only as useful as what it can read. For the channels I actually use, servers either didn't exist (WeChat, iMessage with an SMS fallback, Xiaohongshu) or wanted broad tokens and sent messages on their own. These are small, run locally over stdio, and keep a person in front of anything that goes out.
+I use an AI assistant for the routine parts of my day: a morning scan of every channel, first drafts of replies that I review before they go out, PR review asks, a task board. An assistant is only as useful as what it can read. For the channels I actually use, servers either didn't exist (iMessage with an SMS fallback, Xiaohongshu) or wanted broad tokens and sent messages on their own. These are small, run locally over stdio, and keep a person in front of anything that goes out.
 
 ## Quick start
 
@@ -30,7 +30,7 @@ npm run demo    # brain-mcp on examples/sample-brain, two tool calls over stdio
 Python servers keep their own virtualenv:
 
 ```bash
-cd packages/imessage    # or linkedin, telegram, wechat, xiaohongshu
+cd packages/imessage    # or linkedin, telegram, xiaohongshu
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m unittest test_mcp_server
 ```
@@ -61,7 +61,7 @@ Logins are per server and covered in each package's README: a device code for Mi
 | [imap-mail](packages/imap-mail/) | TypeScript | IMAP (Gmail, QQ Mail, ...) | read, search, attachments; one instance per account | daily use |
 | [imessage](packages/imessage/) | Python | macOS Messages (`chat.db` + AppleScript) | read, search, send; resends as SMS when Apple refuses an iMessage | daily use |
 | [whatsapp](packages/whatsapp/) | JavaScript | WhatsApp Web via Baileys | read, search, send | daily use |
-| [wechat](packages/wechat/) | Python | WeChat for Mac (SQLCipher database or screen OCR) | read, search, voice-note transcripts; read-only | daily use |
+| [wechat](packages/wechat/) | Python | WeChat for Linux in a WechatOnCloud container (screen OCR, not an MCP server) | capture only | the Mac Mini's logout watch |
 | [telegram](packages/telegram/) | Python | Telegram user API via Telethon | read, search, send | daily use |
 | [discord-user](packages/discord-user/) | TypeScript | Discord, as the user | read servers and DMs; read-only, never sends | daily use |
 | [linkedin](packages/linkedin/) | Python | linkedin.com via Patchright | inbox, send, people search, profiles, posts | daily use |
@@ -86,7 +86,7 @@ flowchart LR
 
   subgraph servers["packages/, one process each"]
     graphServers["msgraph, outlook"]
-    chatServers["imessage, whatsapp, telegram,<br/>wechat, discord-user, imap-mail"]
+    chatServers["imessage, whatsapp, telegram,<br/>discord-user, imap-mail"]
     webServers["linkedin, xiaohongshu"]
     localServers["brain-mcp, flywheel,<br/>worker-center-mcp"]
   end
@@ -100,17 +100,17 @@ flowchart LR
 
 ## Decisions and trade-offs
 
-- **One repo, one package per server.** One lockfile and one build, but each server starts on its own, so an expired WeChat key never takes Teams down. The cost: `npm ci` installs everything (about 150 MB) even if you want one server.
+- **One repo, one package per server.** One lockfile and one build, but each server starts on its own, so an expired login never takes Teams down. The cost: `npm ci` installs everything (about 150 MB) even if you want one server.
 - **Local stdio only.** No HTTP listener, so there is no port to secure; the client spawns the server with the environment it needs. The cost: everything runs on one machine, and a second machine runs its own copies.
 - **`run.sh` wrappers.** Clients start servers with a minimal environment (no shell profile), so the wrapper finds nvm's Node or the package's `.venv` and, where a server needs them, loads its secrets. Upgrading Node doesn't break the client config.
-- **Read-only where the platform's terms are grey.** Discord (a user token) and WeChat never send. The send tools that do exist expect a person to approve first; in my setup a pre-tool hook blocks a direct send and stages the message in an outbox for review.
+- **Read-only where the platform's terms are grey.** Discord (a user token) never sends. The send tools that do exist expect a person to approve first; in my setup a pre-tool hook blocks a direct send and stages the message in an outbox for review.
 - **One Microsoft login for three surfaces.** msgraph merged teams-chat, the work half of outlook, and ms-loop because they shared one app registration. msgraph-auth adds a cross-process lock so two clients starting at once don't both pop a device-code prompt.
 - **Browser automation only where there is no API.** LinkedIn and Xiaohongshu drive a persistent browser profile. It is slow and breaks when the site changes, so those servers stay small.
 - **No secrets in the repo.** `.env` files are gitignored, and GitHub secret scanning with push protection is on.
 
 ## Status
 
-Built for my own Macs and used every day. imessage and wechat need macOS; the rest run anywhere Node or Python does. Nothing is published to npm or PyPI: clone the repo and point your client at the `run.sh` you want. CI builds and tests every Node package on Node 22 and 24 and runs the Python unit tests on every push and pull request.
+Built for my own Macs and used every day. imessage and the wechat capture need macOS; the rest run anywhere Node or Python does. Nothing is published to npm or PyPI: clone the repo and point your client at the `run.sh` you want. CI builds and tests every Node package on Node 22 and 24 and runs the Python unit tests on every push and pull request.
 
 ## Adding a server
 
@@ -123,7 +123,6 @@ Built for my own Macs and used every day. imessage and wechat need macOS; the re
 - **A server won't start:** run its wrapper by hand (`./packages/brain-mcp/run.sh`); it says what's missing, such as a `.venv` or an env var.
 - **VS Code paths:** use `${userHome}` in `mcp.json`, not `~`.
 - **npx-based servers:** try `scripts/npx-nvm.sh -y <package>` by hand.
-- **WeChat:** re-extract the database key with `sudo python3 packages/wechat/extract_key.py` after a WeChat update.
 
 ## License
 
