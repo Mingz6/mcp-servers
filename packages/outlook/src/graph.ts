@@ -1,5 +1,6 @@
 import type { FileAttachment } from "./attachments.js";
 import { getAccessToken } from "./auth.js";
+import { idSegment } from "./id-segment.js";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 
@@ -99,16 +100,6 @@ async function graphPostEmpty(path: string): Promise<void> {
     const text = await response.text();
     throw new Error(`Graph API POST ${response.status}: ${text}`);
   }
-}
-
-/**
- * An Outlook item ID (message, attachment, folder) as one URL path segment, in the REST form Graph
- * takes. The EWS form, the ItemID= in an Outlook web link, has "/" and "+" where the REST form has
- * "-" and "_". Encoding alone isn't enough: Graph decodes %2F back to "/" before it splits the path,
- * and a reply then 400s with "Resource not found for the segment".
- */
-function idSegment(id: string): string {
-  return encodeURIComponent(id.replaceAll("/", "-").replaceAll("+", "_"));
 }
 
 // --- Types ---
