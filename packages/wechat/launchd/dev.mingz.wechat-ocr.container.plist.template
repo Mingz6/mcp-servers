@@ -22,6 +22,8 @@
     <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>WECHAT_CONTAINER</key>
     <string>{{INSTANCE}}</string>
+    <key>WECHAT_PROBE</key>
+    <string>{{PROBE}}</string>
   </dict>
   <key>StandardOutPath</key>
   <string>{{LOG}}</string>

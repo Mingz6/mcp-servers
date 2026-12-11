@@ -2,7 +2,7 @@
 
 Reads WeChat from the screen with Apple Vision OCR. What still uses it: the Mac Mini's capture of the WechatOnCloud
 container (see "WeChat in a container"), which `wechat-login-watch` in worker-center reads to tell when that account
-is logged out.
+is logged out, and a probe that tells the same for another container without capturing its chats.
 
 The MCP server, the database key extraction and the message export were removed on 2026-12-09: key extraction stopped
 working on WeChat 4.1.15 / macOS 27, and the screenshot reader on the MacBook read too little to be worth its cost.
@@ -129,6 +129,8 @@ python3 container_snapshot.py read --chats "A,B" --print # open these chats and 
 python3 container_snapshot.py read                       # the chats in ~/.wechat-export/ocr/allowlist.txt
 ./install_launchd.sh --container                         # snapshot every 15 min (label dev.mingz.wechat-ocr.container)
 WECHAT_CONTAINER=woc-wx-xxxx ./install_launchd.sh --container  # same, pinned to one instance
+python3 container_snapshot.py probe --instance woc-wx-yyyy     # logged in? one line to probe-woc-wx-yyyy.log
+WECHAT_PROBE=woc-wx-yyyy ./install_launchd.sh --container      # the same agent probes it after each snapshot
 ```
 
 - Capture is `docker exec <instance> xwd -root`, decoded to PNG in Python (the image's ffmpeg 5.1 can't read
@@ -146,6 +148,15 @@ WECHAT_CONTAINER=woc-wx-xxxx ./install_launchd.sh --container  # same, pinned to
   `--auto-read`. Never put `--top N` on a schedule.
 - Skips (exit 0, one log line): no container running, no WeChat window, logged out (the login window is
   showing: log in again from the panel; a host reboot does this too), a blank window, previous run still going, empty allowlist.
+- `probe` is for a container whose chats are not captured: it only answers "still logged in?". One `xwd -root`
+  (none when there is no window); OCR reads the search box band above the chat list (logged in) or a small
+  window (the login window), never the chat list or the open chat; nothing is stored but one line appended to
+  `~/.wechat-export/ocr/probe-NAME.log` (`--log` to change it): `ok: logged in, ...`, `skip: WeChat is logged
+  out, ...`, `skip: no WeChat window ...`, `skip: can't tell ...` or `error: ...`, the form `wechat-login-watch`
+  parses (a line with "logged out" is a logout). A small window with no login text read still counts as the
+  login window, by size, as the snapshot has decided since 2026-11-06. `WECHAT_PROBE` (or `--probe A,B`) makes
+  each scheduled `snapshot` probe those containers after its own capture; their lines never go to `launchd.log`.
+  A reinstall keeps the list already in the plist, `WECHAT_PROBE=` clears it.
 - Seen live (2026-11-06): a new message shows in the next capture; an unread badge is found but not its number
   (Vision can't read the white digit on red), so `unread` is 1 for any count, as on the Mac when the preview has
   no `[N]`; an emoji-only message has no text to read and is left out; the xdotool wheel scrolls the pane.

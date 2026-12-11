@@ -6,6 +6,7 @@ Standard library only: python3 -m unittest test_container_snapshot -v
 import contextlib
 import fcntl
 import io
+import re
 import struct
 import tempfile
 import unittest
@@ -378,6 +379,283 @@ class MainTests(unittest.TestCase):
         self.assertEqual(read.call_args.args[1:], (["Alice Synthetic"], 1, 3))
         self.assertOneLine(out, "ok: container read, 1 chats, 3 messages")
         self.assertNotIn("Alice", out)
+
+
+# Probe. Every window, word and account name below is made up.
+MAIN_WIN = {"x": 0, "y": 0, "w": W, "h": H}
+LOGIN_WIN = {"x": 390, "y": 200, "w": 280, "h": 380}
+HELPER_WIN = {"x": 0, "y": 0, "w": 1, "h": 1}
+LOGIN_TEXT = ["Grace Synthetic", "登录", "切换账号", "仅传输文件"]
+# The run line worker-center's wechat-login-watch parses (workers/wechat_login_watch.py, LINE and is_logout).
+WATCH_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\s+(ok|skip|error):\s*(.*)$")
+
+
+def geometry(*wins):
+    return "".join(f"WINDOW={i} X={g['x']} Y={g['y']} WIDTH={g['w']} HEIGHT={g['h']} SCREEN=0 \n"
+                   for i, g in enumerate(wins, 1))
+
+
+class ProbeStateTests(unittest.TestCase):
+    """The decision, from window geometry and synthetic OCR text per region."""
+
+    def reader(self, by_region):
+        asked = []
+
+        def read(g):
+            asked.append(dict(g))
+            return by_region(g)
+        return read, asked
+
+    def test_logged_in_reads_only_the_search_box_band(self):
+        read, asked = self.reader(lambda g: ["Q.搜索"])
+        self.assertEqual(c.probe_state([HELPER_WIN, MAIN_WIN], read)[0], "logged_in")
+        self.assertEqual(asked, [{"x": c.L_LIST, "y": c.L_TITLE_TOP, "w": c.L_PANE - c.L_LIST,
+                                  "h": c.L_BODY_TOP - c.L_TITLE_TOP}])  # never the list rows or the open chat
+
+    def test_login_window(self):
+        read, asked = self.reader(lambda g: LOGIN_TEXT)
+        state, line = c.probe_state([HELPER_WIN, LOGIN_WIN], read)
+        self.assertEqual(state, "login_window")
+        self.assertIn("logged out", line)
+        self.assertEqual(asked, [LOGIN_WIN])
+        for text in (["Grace Synthetic", "扫码登录"], ["Log In"], ["请在手机上确认登录"]):
+            self.assertEqual(c.probe_state([LOGIN_WIN], lambda g, t=text: t)[0], "login_window", text)
+
+    def test_no_window_takes_no_screenshot(self):
+        read, asked = self.reader(lambda g: LOGIN_TEXT)
+        for wins in ([], [HELPER_WIN]):
+            state, line = c.probe_state(wins, read)
+            self.assertEqual(state, "no_window")
+            self.assertNotIn("logged out", line)
+        self.assertEqual(asked, [])
+
+    def test_a_login_window_over_the_main_window_is_a_logout(self):
+        read = lambda g: LOGIN_TEXT if g == LOGIN_WIN else ["Q.搜索"]  # noqa: E731
+        self.assertEqual(c.probe_state([MAIN_WIN, LOGIN_WIN], read)[0], "login_window")
+
+    def test_a_small_window_without_login_text_still_counts_by_size(self):
+        state, line = c.probe_state([LOGIN_WIN], lambda g: [])
+        self.assertEqual(state, "login_window")
+        self.assertIn("logged out", line)
+        self.assertIn("no login text", line)
+
+    def test_a_small_window_beside_the_logged_in_main_window(self):
+        dialog = {"x": 300, "y": 300, "w": 300, "h": 160}
+        read = lambda g: ["Saved"] if g == dialog else ["Q.搜索"]  # noqa: E731
+        self.assertEqual(c.probe_state([MAIN_WIN, dialog], read)[0], "logged_in")
+
+    def test_main_window_without_search_box_is_unknown_not_a_logout(self):
+        state, line = c.probe_state([MAIN_WIN], lambda g: [])
+        self.assertEqual(state, "unknown")
+        self.assertTrue(line.startswith("skip: "))
+        self.assertNotIn("logged out", line)
+
+    def test_lines_fit_the_login_watch(self):
+        cases = {"logged_in": ([MAIN_WIN], ["Q.搜索"]), "login_window": ([LOGIN_WIN], LOGIN_TEXT),
+                 "no_window": ([], []), "unknown": ([MAIN_WIN], [])}
+        for state, (wins, text) in cases.items():
+            got, line = c.probe_state(wins, lambda g, t=text: t)
+            self.assertEqual(got, state)
+            m = WATCH_LINE.match(f"2026-12-11T10:00:00 {line}")
+            self.assertIsNotNone(m, line)
+            self.assertEqual(m[2] == "skip" and "logged out" in m[3], state == "login_window", line)
+            self.assertEqual(m[2] == "ok", state == "logged_in", line)
+
+
+class ProbeCaptureTests(unittest.TestCase):
+    """probe() on a synthetic xwd frame: one screenshot, OCR per region, nothing written."""
+
+    def setUp(self):
+        self.box = mock.Mock()
+        self.frame = xwd([0x202020] * (W * H), W, H)
+        self.ocr_sizes = []
+
+        def fake(helper, png, *args):
+            size = c.png_size(Path(png))
+            self.ocr_sizes.append(size)
+            return {"lines": [box(0, 0, 10, 10, t) for t in self.texts(size)]}
+
+        for name, kw in [("_ocr", {"side_effect": fake}), ("_helper", {"return_value": "helper"})]:
+            p = mock.patch.object(c if name == "_ocr" else w, name, **kw)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_probe(self, wins, texts):
+        self.texts = texts
+        self.box.exec.side_effect = lambda argv, binary=False, timeout=60: self.frame if argv[0] == "xwd" else geometry(*wins)
+        return c.probe(self.box)
+
+    def xwd_calls(self):
+        return [call for call in self.box.exec.call_args_list if call.args[0][0] == "xwd"]
+
+    def test_logged_in(self):
+        state, _ = self.run_probe([HELPER_WIN, MAIN_WIN], lambda size: ["Q.搜索"])
+        self.assertEqual(state, "logged_in")
+        self.assertEqual(self.ocr_sizes, [(c.L_PANE - c.L_LIST, c.L_BODY_TOP - c.L_TITLE_TOP)])
+        self.assertEqual(len(self.xwd_calls()), 1)
+
+    def test_login_window(self):
+        state, _ = self.run_probe([MAIN_WIN, LOGIN_WIN], lambda size: LOGIN_TEXT if size == (280, 380) else ["Q.搜索"])
+        self.assertEqual(state, "login_window")
+        self.assertEqual(self.ocr_sizes, [(280, 380)])
+        self.assertEqual(len(self.xwd_calls()), 1)
+
+    def test_no_window(self):
+        state, _ = self.run_probe([HELPER_WIN], lambda size: [])
+        self.assertEqual(state, "no_window")
+        self.assertEqual(self.xwd_calls(), [])
+        self.assertEqual(self.ocr_sizes, [])
+
+    def test_several_regions_share_one_screenshot(self):
+        dialog = {"x": 300, "y": 300, "w": 300, "h": 160}
+        state, _ = self.run_probe([MAIN_WIN, dialog], lambda size: ["Q.搜索"] if size[1] < 100 else [])
+        self.assertEqual(state, "logged_in")
+        self.assertEqual(len(self.ocr_sizes), 2)
+        self.assertEqual(len(self.xwd_calls()), 1)
+
+
+class ProbeMainTests(unittest.TestCase):
+    """probe mode and snapshot --probe: one line to the probe's own log, nothing of the chats anywhere."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        for target, values in [(w, {"DATA_DIR": self.dir}),
+                               (s, {"ALLOWLIST": self.dir / "allowlist.txt", "LOCK": self.dir / "scheduled.lock"})]:
+            for name, v in values.items():
+                p = mock.patch.object(target, name, v)
+                p.start()
+                self.addCleanup(p.stop)
+        self.patch(c, "find_docker", return_value="docker")
+        self.instance = self.patch(c, "find_instance", side_effect=lambda docker, name: mock.Mock(name=name))
+        self.probe = self.patch(c, "probe", return_value=("login_window", "skip: WeChat is logged out, its login window is showing"))
+        self.save = self.patch(w, "save", return_value={"new": []})
+        self.snapshot = self.patch(c, "snapshot", return_value={"chat_list": [{"chat": "Alice Synthetic"}], "open_chat": {}})
+
+    def patch(self, target, name, **kw):
+        p = mock.patch.object(target, name, **kw)
+        m = p.start()
+        self.addCleanup(p.stop)
+        return m
+
+    def run_main(self, *argv, env=None):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.dict(c.os.environ, env or {}, clear=False):
+            code = c.main(list(argv))
+        return code, out.getvalue()
+
+    def log_lines(self, name):
+        return (self.dir / f"probe-{name}.log").read_text(encoding="utf-8").splitlines()
+
+    def test_probe_mode_writes_one_line_and_keeps_nothing_else(self):
+        code, out = self.run_main("probe", "--instance", "woc-synthetic-b")
+        self.assertEqual(code, 0)
+        lines = self.log_lines("woc-synthetic-b")
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(WATCH_LINE.match(lines[0]), lines[0])
+        self.assertIn("logged out", lines[0])
+        self.assertEqual(out.strip(), lines[0])
+        self.assertEqual(self.instance.call_args.args, ("docker", "woc-synthetic-b"))
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["probe-woc-synthetic-b.log", "scheduled.lock"])
+        self.save.assert_not_called()
+        self.snapshot.assert_not_called()
+
+    def test_probe_appends(self):
+        self.run_main("probe", "--instance", "woc-synthetic-b")
+        self.probe.return_value = ("logged_in", "ok: logged in, the chat list's search box is showing")
+        self.run_main("probe", "--instance", "woc-synthetic-b")
+        lines = self.log_lines("woc-synthetic-b")
+        self.assertEqual([WATCH_LINE.match(ln)[2] for ln in lines], ["skip", "ok"])
+
+    def test_probe_log_path_from_argument(self):
+        log = self.dir / "new" / "elsewhere.log"
+        self.run_main("probe", "--instance", "woc-synthetic-b", "--log", str(log))
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 1)
+
+    def test_a_multi_line_error_is_still_one_line(self):
+        self.probe.side_effect = w.OcrError("docker exec xwd failed: first\nsecond\r\nthird")
+        code, out = self.run_main("probe", "--instance", "woc-synthetic-b")
+        self.assertEqual(code, 1)
+        lines = self.log_lines("woc-synthetic-b")
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith("error: docker exec xwd failed: first second third"), lines[0])
+
+    def test_probe_failures_are_one_line(self):
+        for exc, outcome, code in [(c.Skip("the WeChat container woc-synthetic-b is not running"), "skip", 0),
+                                   (w.OcrError("docker exec xwd failed: boom"), "error", 1),
+                                   (KeyError("lines"), "error", 1)]:
+            self.probe.side_effect = exc
+            got, out = self.run_main("probe", "--instance", "woc-synthetic-b")
+            self.assertEqual(got, code, exc)
+            self.assertEqual(WATCH_LINE.match(self.log_lines("woc-synthetic-b")[-1])[2], outcome)
+            self.assertNotIn("Traceback", out)
+        self.assertEqual(len(self.log_lines("woc-synthetic-b")), 3)
+
+    def test_probe_needs_a_container_name(self):
+        for argv in (["probe"], ["probe", "--instance", "../x"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.run_main(*argv, env={"WECHAT_CONTAINER": ""})
+        self.probe.assert_not_called()
+
+    def test_snapshot_then_probe_keeps_launchd_log_to_one_line(self):
+        code, out = self.run_main("snapshot", "--instance", "woc-synthetic-a", "--probe", "woc-synthetic-b")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.strip().splitlines()), 1)  # stdout is launchd.log: the capture's line only
+        self.assertIn("ok: container snapshot", out)
+        self.assertNotIn("logged out", out)
+        self.assertEqual(len(self.log_lines("woc-synthetic-b")), 1)
+        self.assertFalse((self.dir / "probe-woc-synthetic-a.log").exists())
+
+    def test_probe_list_comes_from_the_environment(self):
+        self.run_main("snapshot", env={"WECHAT_PROBE": "woc-synthetic-b, woc-synthetic-c"})
+        self.assertEqual(len(self.log_lines("woc-synthetic-b")), 1)
+        self.assertEqual(len(self.log_lines("woc-synthetic-c")), 1)
+        self.probe.reset_mock()
+        self.run_main("snapshot", env={"WECHAT_PROBE": ""})
+        self.probe.assert_not_called()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_main("snapshot", env={"WECHAT_PROBE": "ok-name,../etc"})
+
+    def test_a_failed_snapshot_still_probes_and_a_failed_probe_keeps_the_snapshot_code(self):
+        self.snapshot.side_effect = c.Skip("WeChat in the container is logged out or on its login window")
+        self.probe.return_value = ("logged_in", "ok: logged in, the chat list's search box is showing")
+        code, out = self.run_main("snapshot", "--probe", "woc-synthetic-b")
+        self.assertEqual(code, 0)
+        self.assertEqual(WATCH_LINE.match(self.log_lines("woc-synthetic-b")[0])[2], "ok")
+        self.snapshot.side_effect = None
+        self.probe.side_effect = RuntimeError("boom")
+        code, out = self.run_main("snapshot", "--probe", "woc-synthetic-b")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertIn("error: RuntimeError: boom", self.log_lines("woc-synthetic-b")[-1])
+
+    def test_read_mode_does_not_probe(self):
+        s.ALLOWLIST.write_text("Alice Synthetic\n", encoding="utf-8")
+        self.patch(c, "read_chats", return_value={"chats": [], "stopped": ""})
+        self.run_main("read", "--probe", "woc-synthetic-b")
+        self.probe.assert_not_called()
+
+    def test_overlap_skips_the_probe_too(self):
+        with open(s.LOCK, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            code, out = self.run_main("probe", "--instance", "woc-synthetic-b")
+        self.assertEqual(code, 0)
+        self.assertIn("skip: the previous run is still going", out)
+        self.probe.assert_not_called()
+        self.assertFalse((self.dir / "probe-woc-synthetic-b.log").exists())
+
+
+class PublicRepoTests(unittest.TestCase):
+    def test_no_real_container_name_in_the_package(self):
+        # WechatOnCloud names an instance woc-wx-<10 hex digits>; the ones on the Mac Mini live in its plist and
+        # in worker-center config, never here (this repo is public).
+        real = re.compile(r"woc-wx-[0-9a-f]{10}")
+        here = Path(__file__).parent
+        files = [p for p in here.rglob("*") if p.is_file() and p.suffix in {".py", ".sh", ".md", ".template", ".swift"}]
+        self.assertTrue(files)
+        for p in files:
+            self.assertIsNone(real.search(p.read_text(encoding="utf-8", errors="replace")), p.name)
 
 
 if __name__ == "__main__":
