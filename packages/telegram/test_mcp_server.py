@@ -194,6 +194,11 @@ class ChatNameTest(Base):
             run(mcp_server.telegram_send_message(chat=chat, text="hi"))
             self.assertEqual(factory.made[-1].sent[-1][0], ("by-id", want))
 
+    def test_non_ascii_digits_are_a_name_not_an_id(self):
+        self.use(Factory([Dialog(1, "Boss")]))
+        with self.assertRaisesRegex(ValueError, "Could not find chat: ²"):  # main: int("²") raised
+            run(mcp_server.telegram_messages(chat="²"))
+
     def test_unknown_name_is_an_error(self):
         self.use(Factory([Dialog(1, "Boss")]))
         with self.assertRaisesRegex(ValueError, "Could not find chat: Nobody"):
@@ -226,6 +231,31 @@ class ClientLifecycleTest(Base):
         run(mcp_server._get_client())
         self.assertEqual(len(factory.made), 2)
         self.assertFalse(factory.made[0].connected)
+
+
+class LoginTest(Base):
+    def test_2fa_password_is_hidden_and_kept_whole(self):
+        class LoginClient(FakeClient):
+            async def send_code_request(self, phone):
+                self.factory.calls.append(("code", phone))
+
+            async def sign_in(self, phone=None, code=None, password=None):
+                if password is None:
+                    raise RuntimeError("SessionPasswordNeededError")
+                self.factory.calls.append(("password", password))
+
+            async def get_me(self):
+                return types.SimpleNamespace(first_name="Me", phone="16045550123")
+
+        factory = Factory(authorized=False)
+        factory.calls = []
+        self.use(lambda *args: LoginClient(factory, *args))
+        with mock.patch("builtins.input", side_effect=["+16045550123", "12345"]), \
+                mock.patch("getpass.getpass", return_value=" two words ") as hidden, \
+                mock.patch("sys.stdout"):
+            run(mcp_server._interactive_login())
+        hidden.assert_called_once()
+        self.assertEqual(factory.calls, [("code", "+16045550123"), ("password", " two words ")])
 
 
 class CredentialsTest(Base):
