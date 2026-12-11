@@ -1,5 +1,6 @@
 import { ImapFlow, type FetchMessageObject, type SearchObject } from "imapflow";
-import { simpleParser } from "mailparser";
+import { simpleParser, type Attachment } from "mailparser";
+import { distinctFileNames } from "./save-attachment.js";
 
 // imapflow's AuthenticationFailure class exists internally (lib/tools.js) but is NOT
 // re-exported from the package's main entry — confirmed via `node -e "import('imapflow').then(m=>console.log(Object.keys(m)))"`
@@ -33,6 +34,7 @@ export interface MailFull {
 
 export interface MailAttachment {
   index: number;
+  /** The name a download saves it as: the sender's, made safe, and numbered where two of one mail's would match */
   filename: string;
   contentType: string;
   size: number;
@@ -266,6 +268,11 @@ export async function readMessage(uid: number): Promise<MailFull> {
   });
 }
 
+// The list and the download both name every attachment of the mail, so the two always agree on each one's name.
+function savedNames(attachments: Attachment[]): string[] {
+  return distinctFileNames(attachments.map((a, i) => a.filename || `attachment-${i}`));
+}
+
 export async function listAttachments(uid: number): Promise<Omit<MailAttachment, "content">[]> {
   return withClient(async (client) => {
     const lock = await client.getMailboxLock("INBOX");
@@ -274,10 +281,11 @@ export async function listAttachments(uid: number): Promise<Omit<MailAttachment,
       if (!msg || !msg.source) {
         throw new Error(`Message with UID ${uid} not found.`);
       }
-      const parsed = await simpleParser(msg.source);
-      return (parsed.attachments || []).map((a, i) => ({
+      const attachments = (await simpleParser(msg.source)).attachments || [];
+      const names = savedNames(attachments);
+      return attachments.map((a, i) => ({
         index: i,
-        filename: a.filename || `attachment-${i}`,
+        filename: names[i],
         contentType: a.contentType,
         size: a.size,
       }));
@@ -295,14 +303,14 @@ export async function downloadAttachment(uid: number, index: number): Promise<Ma
       if (!msg || !msg.source) {
         throw new Error(`Message with UID ${uid} not found.`);
       }
-      const parsed = await simpleParser(msg.source);
-      const attachment = (parsed.attachments || [])[index];
+      const attachments = (await simpleParser(msg.source)).attachments || [];
+      const attachment = attachments[index];
       if (!attachment) {
         throw new Error(`No attachment at index ${index}. Use imap_attachments first to list valid indices.`);
       }
       return {
         index,
-        filename: attachment.filename || `attachment-${index}`,
+        filename: savedNames(attachments)[index],
         contentType: attachment.contentType,
         size: attachment.size,
         content: attachment.content as Buffer,

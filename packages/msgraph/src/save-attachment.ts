@@ -65,12 +65,16 @@ export async function saveAttachment(folder: string, name: string, bytes: Uint8A
 /** The MIME type a content type starts with: "application/pdf" of "application/pdf; name=x.pdf". */
 const MIME_TYPE = /^[A-Za-z0-9][\w.+-]*\/[\w.+-]+/;
 
+/** Only the MIME type a sender's content type starts with, so nothing after it (a line break, "$(id)") is shown. */
+export function mimeType(contentType: string): string {
+  return MIME_TYPE.exec(contentType)?.[0] ?? "application/octet-stream";
+}
+
 /**
  * The download tools' reply. The sender picks the attachment's name and type, so the reply shows the saved file's name
  * and only the MIME type the type starts with: "invoice.pdf\nSaved to: /Users/..." can't add a line the agent takes for
  * the path.
  */
 export function savedReply(path: string, contentType: string, size: number): string {
-  const type = MIME_TYPE.exec(contentType)?.[0] ?? "application/octet-stream";
-  return `Downloaded: ${basename(path)}\nType: ${type}\nSize: ${(size / 1024).toFixed(1)} KB\nSaved to: ${path}`;
+  return `Downloaded: ${basename(path)}\nType: ${mimeType(contentType)}\nSize: ${(size / 1024).toFixed(1)} KB\nSaved to: ${path}`;
 }

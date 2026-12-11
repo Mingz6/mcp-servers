@@ -13,7 +13,7 @@ package instead (Graph API — richer and no password handling required).
 | `imap_inbox` | List recent emails (optionally unread-only) |
 | `imap_search` | Search by keyword across subject, sender, body |
 | `imap_read` | Read full email content by UID |
-| `imap_attachments` | List attachments on a message, each under the name a download saves it as |
+| `imap_attachments` | List attachments on a message, each under the name a download saves it as; two with one name are told apart as `image.png`, `image-2.png` |
 | `imap_download_attachment` | Download an attachment to its own folder under the temp dir (`imap-mail-attachments/<random>/`), so two files with the same name never overwrite each other |
 | `imap_mark_read` | Mark messages as read by UID; says which UIDs were not found |
 
