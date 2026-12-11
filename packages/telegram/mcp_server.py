@@ -12,6 +12,7 @@ Usage:
 
 import argparse
 import asyncio
+import getpass
 import logging
 import os
 import stat
@@ -358,7 +359,7 @@ async def _interactive_login():
     try:
         await client.sign_in(phone, code)
     except Exception:
-        password = input("2FA password required. Enter password: ").strip()
+        password = getpass.getpass("2FA password required. Enter it (not shown): ")
         await client.sign_in(password=password)
 
     me = await client.get_me()
