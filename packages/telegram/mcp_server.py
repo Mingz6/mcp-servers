@@ -15,6 +15,7 @@ import asyncio
 import getpass
 import logging
 import os
+import re
 import stat
 import sys
 from datetime import datetime, timezone
@@ -33,8 +34,28 @@ logger = logging.getLogger("telegram-mcp")
 SESSION_DIR = os.path.expanduser("~/.telegram-mcp")
 SESSION_FILE = os.path.join(SESSION_DIR, "session")
 
-API_ID = int(os.environ.get("TELEGRAM_API_ID", "0"))
-API_HASH = os.environ.get("TELEGRAM_API_HASH", "")
+# An MCP client passes "${NAME}" through as-is when NAME isn't set in its own environment.
+_UNEXPANDED = re.compile(r"^\$\{[^}]*\}$")
+
+
+def _env(name: str) -> str:
+    """The variable's value, or "" when it is unset, blank or an unexpanded ${NAME}."""
+    value = os.environ.get(name, "").strip()
+    return "" if _UNEXPANDED.match(value) else value
+
+
+def _api_credentials() -> tuple[int, str]:
+    """Read at connect time, not import: a bad value is a tool error, not a server that never starts."""
+    api_id, api_hash = _env("TELEGRAM_API_ID"), _env("TELEGRAM_API_HASH")
+    missing = [n for n, v in (("TELEGRAM_API_ID", api_id), ("TELEGRAM_API_HASH", api_hash)) if not v]
+    if missing:
+        raise RuntimeError(
+            f"{' and '.join(missing)} not set. "
+            "Get them from https://my.telegram.org/apps and put them in packages/telegram/.env"
+        )
+    if not re.fullmatch(r"[0-9]+", api_id):
+        raise RuntimeError(f"TELEGRAM_API_ID must be the number from https://my.telegram.org/apps, got {api_id!r}")
+    return int(api_id), api_hash
 
 # ---------------------------------------------------------------------------
 # MCP Server
@@ -54,6 +75,8 @@ mcp = FastMCP(
 # ---------------------------------------------------------------------------
 
 _client: Optional[TelegramClient] = None
+# Two tool calls at start would otherwise both open the session file (one client leaked, SQLite locked).
+_client_lock = asyncio.Lock()
 
 
 def _secure_mkdir(path: str) -> None:
@@ -64,26 +87,33 @@ def _secure_mkdir(path: str) -> None:
 async def _get_client() -> TelegramClient:
     global _client
 
-    if _client and _client.is_connected():
-        return _client
+    async with _client_lock:
+        if _client and _client.is_connected():
+            return _client
 
-    if not API_ID or not API_HASH:
-        raise RuntimeError(
-            "TELEGRAM_API_ID and TELEGRAM_API_HASH env vars required. "
-            "Get them from https://my.telegram.org/apps"
-        )
+        api_id, api_hash = _api_credentials()
+        if _client:  # dropped connection: close it before a new client opens the same session file
+            await _client.disconnect()
+            _client = None
 
-    _secure_mkdir(SESSION_DIR)
-    _client = TelegramClient(SESSION_FILE, API_ID, API_HASH)
-    await _client.connect()
+        _secure_mkdir(SESSION_DIR)
+        client = TelegramClient(SESSION_FILE, api_id, api_hash)
+        try:
+            await client.connect()
+            authorized = await client.is_user_authorized()
+        except BaseException:
+            await client.disconnect()
+            raise
+        if not authorized:
+            # Kept, it would pass the is_connected() check above on the next call.
+            await client.disconnect()
+            raise RuntimeError(
+                "Not logged in. Run: cd packages/telegram && "
+                ".venv/bin/python mcp_server.py --login"
+            )
 
-    if not await _client.is_user_authorized():
-        raise RuntimeError(
-            "Not logged in. Run: cd packages/telegram && "
-            ".venv/bin/python mcp_server.py --login"
-        )
-
-    return _client
+        _client = client
+        return client
 
 
 def _entity_name(entity) -> str:
@@ -126,9 +156,10 @@ async def telegram_login() -> str:
 async def telegram_close() -> str:
     """Disconnect the Telegram client."""
     global _client
-    if _client:
-        await _client.disconnect()
-        _client = None
+    async with _client_lock:
+        if _client:
+            await _client.disconnect()
+            _client = None
     return "Disconnected."
 
 
@@ -213,7 +244,7 @@ async def telegram_search(
     limit = min(limit, 50)
 
     entity = None
-    if chat:
+    if chat.strip():
         entity = await _resolve_entity(client, chat)
 
     messages = []
@@ -274,13 +305,15 @@ async def telegram_contacts(query: str = "", limit: int = 50) -> str:
         limit: Max results (default 50, max 200).
     """
     client = await _get_client()
-    limit = min(limit, 200)
+    limit = max(0, min(limit, 200))
 
     from telethon.tl.functions.contacts import GetContactsRequest
     result = await client(GetContactsRequest(hash=0))
     contacts = []
 
     for user in result.users:
+        if len(contacts) >= limit:
+            break
         name = _entity_name(user)
         if query and query.lower() not in name.lower() and (
             not user.username or query.lower() not in user.username.lower()
@@ -294,9 +327,6 @@ async def telegram_contacts(query: str = "", limit: int = 50) -> str:
             "phone": user.phone or "",
         })
 
-        if len(contacts) >= limit:
-            break
-
     import json
     return json.dumps(contacts, ensure_ascii=False, indent=2)
 
@@ -307,11 +337,17 @@ async def telegram_contacts(query: str = "", limit: int = 50) -> str:
 
 
 async def _resolve_entity(client: TelegramClient, identifier: str):
-    """Resolve a chat identifier to a Telethon entity."""
-    identifier = identifier.strip()
+    """Resolve a chat identifier to a Telethon entity.
 
-    # Numeric ID
-    if identifier.lstrip("-").isdigit():
+    A name matches the 200 most recent chats, case-insensitive: one exact match wins, else one partial match.
+    Anything else is an error listing the candidates, never a guess: this also picks who a send goes to.
+    """
+    identifier = identifier.strip()
+    if not identifier:
+        raise ValueError("chat is empty: pass a chat name, @username, +phone or numeric ID")
+
+    # Numeric ID (ASCII digits only: "²".isdigit() is True and int() refuses it)
+    if re.fullmatch(r"-?[0-9]+", identifier):
         return await client.get_entity(int(identifier))
 
     # Username (@handle)
@@ -323,11 +359,25 @@ async def _resolve_entity(client: TelegramClient, identifier: str):
         return await client.get_entity(identifier)
 
     # Search by name in dialogs
+    wanted = identifier.casefold()
+    exact, partial = [], []
     async for dialog in client.iter_dialogs(limit=200):
-        if dialog.name and identifier.lower() in dialog.name.lower():
-            return dialog.entity
+        name = (dialog.name or "").casefold()
+        if name == wanted:
+            exact.append(dialog)
+        elif wanted in name:
+            partial.append(dialog)
 
-    raise ValueError(f"Could not find chat: {identifier}")
+    matches = exact or partial
+    if len(matches) == 1:
+        return matches[0].entity
+    if not matches:
+        raise ValueError(f"Could not find chat: {identifier}")
+    listed = ", ".join(f"{d.name} (id {d.id})" for d in matches[:5])
+    more = f" and {len(matches) - 5} more" if len(matches) > 5 else ""
+    raise ValueError(
+        f"'{identifier}' matches {len(matches)} chats: {listed}{more}. Pass the numeric ID or the full name."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -337,12 +387,14 @@ async def _resolve_entity(client: TelegramClient, identifier: str):
 
 async def _interactive_login():
     """Run interactive phone + OTP login."""
-    if not API_ID or not API_HASH:
-        print("ERROR: Set TELEGRAM_API_ID and TELEGRAM_API_HASH env vars.")
+    try:
+        api_id, api_hash = _api_credentials()
+    except RuntimeError as e:
+        print(f"ERROR: {e}")
         sys.exit(1)
 
     _secure_mkdir(SESSION_DIR)
-    client = TelegramClient(SESSION_FILE, API_ID, API_HASH)
+    client = TelegramClient(SESSION_FILE, api_id, api_hash)
     await client.connect()
 
     if await client.is_user_authorized():

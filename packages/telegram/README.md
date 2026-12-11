@@ -16,6 +16,12 @@ Uses Telethon (user API) for full personal chat access. First run requires phone
 | `telegram_send_message` | Send a message |
 | `telegram_contacts` | List contacts |
 
+`chat` takes a numeric ID, `@username`, `+phone` or a name. A name is looked up in the 200 most recent
+chats, case-insensitive: one exact match wins, else one partial match. A name that fits more than one chat
+is an error listing them with their IDs; pass the ID then. An empty `chat` is refused, never the newest chat.
+
+Tests: `python -m unittest test_mcp_server -v` (Telethon is faked; only `mcp` needs to be installed).
+
 ## Setup
 
 ```bash
