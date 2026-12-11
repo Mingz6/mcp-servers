@@ -112,6 +112,19 @@ the cap). They reach Graph only through `src/reader.ts`, whose fetch refuses any
 but Graph, so they mark nothing read and send nothing; the tests prove it. A lapsed sign-in exits 3 with
 `"signIn": true`; `cli.sh login` signs in again with the `.env` settings loaded.
 
+`cli.sh mail-thread --message-id ID --before T` (2026-12-10) reads the 25 mails of the conversation just older than
+the time T; every `mail-thread` answer says whether older mails may be left (`more`) and the time of its oldest mail
+(`oldest`), the cursor for the page before it.
+
+## The panel's one write: mark-read
+
+`cli.sh mark-read --message-id ID` (2026-12-10) marks the unread mails of that mail's conversation read, after Ming
+read the conversation in the panel, and prints `{"ok": true, "marked": N}`. It is `src/mark-read.ts`, apart from the
+reader: its fetch lets through a GET to Graph and `PATCH /me/messages/{id}` with the body `{"isRead":true}`, and
+refuses every other method, path, body and host before it is sent (`src/mark-read.test.ts` runs the built command
+against a made-up Graph and reads the requests it sent). The msgraph package has the same command for work mail and,
+with `--chat ID`, for a Teams chat (`POST /chats/{id}/markChatReadForUser`).
+
 ## Sending behavior
 
 `outlook_send` defaults to **draft mode** — the message lands in your Drafts folder, not the recipient's inbox. Pass `draft: false` (after explicit user confirmation in the chat) to actually send.
