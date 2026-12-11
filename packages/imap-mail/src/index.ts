@@ -33,11 +33,15 @@ function formatDate(iso: string | null): string {
 const MAX_UID = 4294967295;
 const uidSchema = z.number().int().min(1).max(MAX_UID);
 
+// Bidirectional controls (U+202E and the rest) are dropped: they change the order a reader sees, so a subject with
+// "Invoice\u202Egnp.exe" reads "Invoiceexe.png".
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
 // Text from a mail's headers (subject, sender, recipients) is shown on one line. An encoded line break in
 // it could otherwise add a line of its own, such as a fake "UID: 1" under another mail. U+0085, U+2028 and U+2029 end a
 // line for many readers too.
 function oneLine(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
+  return text.replace(BIDI_CONTROLS, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
 }
 
 // --- Tools ---

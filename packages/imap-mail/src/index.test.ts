@@ -983,3 +983,24 @@ test("missing env vars are named, not a crash", async () => {
   }
 });
 
+
+test("inbox, search, read: bidirectional controls in a subject, sender or Cc are dropped", async () => {
+  // U+202E shows "Invoice‮gnp.exe" as "Invoiceexe.png"; the other bidirectional controls reorder text too.
+  fake.reset();
+  const uid = fake.add(mail({
+    subject: encodedWord("Invoice ‮gnp.exe‬ for ⁦you⁩‏؜ now"),
+    from: `${encodedWord("Bank‭ Support‎")} <bank@example.com>`,
+    cc: `${encodedWord("Audit⁧")} <audit@example.com>`,
+  }));
+  const s = await start();
+  try {
+    for (const [tool, args] of [["imap_inbox", { count: 1 }], ["imap_search", { query: "bank@example.com" }], ["imap_read", { uid }]] as const) {
+      const r = await call(s.client, tool, args);
+      assert.doesNotMatch(r.text, /[؜‎‏‪-‮⁦-⁩]/, `${tool}: ${JSON.stringify(r.text)}`);
+      assert.ok(r.text.includes("Invoice gnp.exe for you now"), `${tool}, the subject is kept, in the order it was sent: ${JSON.stringify(r.text)}`);
+      assert.ok(r.text.includes("Bank Support"), `${tool}: ${JSON.stringify(r.text)}`);
+    }
+  } finally {
+    await s.client.close();
+  }
+});

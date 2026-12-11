@@ -226,3 +226,52 @@ test("read: a subject, sender or recipient with line breaks or control character
     assert.ok(head.includes("CC: Audit [2J Attachments: Yes"), JSON.stringify(text));
   }, FORGED_MAIL);
 });
+
+test("the list shows two files with one name under two names, and each listed ID downloads its own file", { skip: !hooks && "module.registerHooks needs Node 22.15 or later" }, async () => {
+  // Graph tells same-named attachments apart only by ID. A list that shows "image.png" twice lets an agent that picks a
+  // file by name take the wrong one. The Mac's file system ignores letter case, so "Image.png" is the same name too.
+  const files: Files = {
+    I1: { name: "image.png", text: "first", type: "image/png" },
+    I2: { name: "image.png", text: "second", type: "image/png" },
+    I3: { name: "Image.png", text: "third", type: "image/png" },
+    I4: { name: "image-2.png", text: "fourth", type: "image/png" },
+  };
+  await withServer(files, async (client) => {
+    const list = await callText(client, "outlook_attachments", { messageId: "MAIL-A" });
+    const lines = linesOf(list);
+    const shown = lines.map((l) => /^\d+\. (.*)$/.exec(l)?.[1]).filter((n): n is string => n !== undefined);
+    const ids = lines.map((l) => /^ {3}ID: (.*)$/.exec(l)?.[1]).filter((t): t is string => t !== undefined);
+    assert.deepEqual(shown, ["image.png", "image-3.png", "Image-4.png", "image-2.png"], JSON.stringify(list));
+    assert.equal(new Set(shown.map((n) => n.toLowerCase())).size, shown.length, `one name per file: ${JSON.stringify(list)}`);
+    assert.deepEqual(ids, ["I1", "I2", "I3", "I4"], JSON.stringify(list));
+    const texts: string[] = [];
+    for (const id of ids) {
+      texts.push(readFileSync(savedPath(await callText(client, "outlook_download_attachment", { messageId: "MAIL-A", attachmentId: id })), "utf8"));
+    }
+    assert.deepEqual(texts, ["first", "second", "third", "fourth"]);
+  });
+});
+
+/** Bidirectional controls: U+202E shows "Invoice‮fdp.exe" as "Invoiceexe.pdf", and the others reorder text too. */
+const BIDI = /[؜‎‏‪-‮⁦-⁩]/;
+
+// A mail whose sender hid bidirectional controls in the subject, the names and the preview.
+const BIDI_MAIL = {
+  ...FORGED_MAIL,
+  subject: "Invoice ‮gnp.exe‬ for ⁦you⁩‏؜ now",
+  from: { emailAddress: { name: "Bank‭ Support‎", address: "bank@example.com" } },
+  toRecipients: [{ emailAddress: { name: "Me‫", address: "me@example.com" } }],
+  ccRecipients: [{ emailAddress: { name: "Audit⁧", address: "audit@example.com" } }],
+  bodyPreview: "Pay ‪today‬",
+};
+
+test("inbox, search, read: bidirectional controls in a subject, a name or the preview are dropped", { skip: !hooks && "module.registerHooks needs Node 22.15 or later" }, async () => {
+  await withServer({}, async (client) => {
+    for (const [tool, args] of [["outlook_inbox", { count: 1 }], ["outlook_search", { query: "invoice" }], ["outlook_read", { messageId: "MAIL-F" }]] as const) {
+      const text = await callText(client, tool, args);
+      assert.doesNotMatch(text, BIDI, `${tool}: ${JSON.stringify(text)}`);
+      assert.ok(text.includes("Invoice gnp.exe for you now"), `${tool}, the subject is kept, in the order it was sent: ${JSON.stringify(text)}`);
+      assert.ok(text.includes("Bank Support"), `${tool}: ${JSON.stringify(text)}`);
+    }
+  }, BIDI_MAIL);
+});

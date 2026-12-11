@@ -33,7 +33,7 @@ import {
   searchMail,
   sendMail,
 } from "./outlook-graph.js";
-import { fileName, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
+import { distinctFileNames, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
 import {
   createLoopFile,
   deleteLoopFile,
@@ -46,7 +46,7 @@ import {
   updateLoopFile,
 } from "./loop.js";
 import { resolveChatName, saveChats } from "./chat-map.js";
-import { capBody, capNewestLines } from "./text-cap.js";
+import { capBody, capNewestLines, oneLine } from "./text-cap.js";
 
 // Unified Microsoft Graph MCP server — merges teams-chat, outlook, and ms-loop
 // (CRNA identity only) into one process/token cache. See packages/msgraph-auth
@@ -73,13 +73,6 @@ async function rememberChatNames(chats: ChatSummary[]): Promise<void> {
   } catch (err) {
     console.error(`[msgraph] Chat name map not saved: ${(err as Error).message}`);
   }
-}
-
-// Text from a mail's headers (subject, sender, recipients) and its preview is shown on one line. The sender picks it,
-// and a line break in it could otherwise add a line of its own, such as a fake "ID:" under another mail or a second
-// "--- Body ---". U+0085, U+2028 and U+2029 end a line for many readers too. imap-mail uses the same rule.
-function oneLine(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
 }
 
 function formatDate(iso: string): string {
@@ -830,11 +823,13 @@ server.tool(
       }
 
       // The name a download saves the file as, and only the MIME type: the sender picks both, and an agent may build a
-      // command from this list.
+      // command from this list. Two files with one name get "-2", "-3" in the list, as in imap-mail: only the ID tells
+      // them apart, and a pick by name could take the wrong one. The download, by ID, keeps the mail's own name.
+      const names = distinctFileNames(attachments.map((a) => a.name));
       const lines = attachments.map((a, i) => {
         const sizeKb = (a.size / 1024).toFixed(1);
         const inline = a.isInline ? " (inline)" : "";
-        return `${i + 1}. ${fileName(a.name)}${inline}\n   Type: ${mimeType(a.contentType)} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
+        return `${i + 1}. ${names[i]}${inline}\n   Type: ${mimeType(a.contentType)} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
       });
 
       return {

@@ -48,6 +48,46 @@ export function fileName(name: string): string {
   return EMPTY.test(cut) ? FALLBACK_NAME + ext : cut + ext;
 }
 
+/** `name`, a fileName() result, with "-n" before its extension, the stem cut so the whole still fits like fileName's. */
+function numberedName(name: string, n: number): string {
+  const suffix = `-${n}`;
+  const ext = nameBytes(extname(name)) <= EXT_BYTES ? extname(name) : "";
+  // name is at most NAME_BYTES, so at most suffix's few bytes are cut and the stem never runs out.
+  const stem = Array.from(name.slice(0, name.length - ext.length));
+  while (nameBytes(stem.join("") + suffix + ext) > NAME_BYTES) stem.pop();
+  return stem.join("") + suffix + ext;
+}
+
+/**
+ * The names one mail's attachments save as: fileName() of each, then "-2", "-3"... before the extension of any name an
+ * earlier one already has, so a list never shows one name for two files. Letter case is ignored in that check because
+ * the Mac's file system ignores it. ["image.png", "image.png", "Image.png"] gives "image.png", "image-2.png" and
+ * "Image-3.png"; a sender's own "image-2.png" keeps its name and the copy moves on to the next free number.
+ */
+export function distinctFileNames(names: readonly string[]): string[] {
+  const clean = names.map(fileName);
+  const key = (name: string) => name.toLowerCase();
+  const taken = new Set(clean.map(key));
+  const kept = new Set<string>();
+  const lastNumber = new Map<string, number>();
+  return clean.map((name) => {
+    if (!kept.has(key(name))) {
+      kept.add(key(name));
+      return name;
+    }
+    // Counting on from the last number this name got keeps a mail with thousands of "image.png" linear.
+    let n = lastNumber.get(key(name)) ?? 1;
+    let next: string;
+    do {
+      next = numberedName(name, ++n);
+    } while (taken.has(key(next)));
+    lastNumber.set(key(name), n);
+    taken.add(key(next));
+    kept.add(key(next));
+    return next;
+  });
+}
+
 /**
  * Writes one attachment to a new folder of its own under the temp folder's `folder`, and returns its path. Two files
  * with one name (every Outlook mail's "image001.png") never land on one path, so a path handed back earlier still
