@@ -350,7 +350,7 @@ export function createReader(deps: ReaderDeps) {
    * The conversation one mail belongs to, oldest first, his own replies included, each mail's file names. When Graph
    * refuses the conversation filter, the one mail alone, whole.
    */
-  async function readMailThread(messageId: string, before = ""): Promise<{ subject: string; link: string; messages: ReaderMessage[]; more: boolean }> {
+  async function readMailThread(messageId: string, before = ""): Promise<{ subject: string; link: string; messages: ReaderMessage[]; more: boolean; oldest: string }> {
     const until = before ? (AT.test(before) ? Date.parse(before) : NaN) : 0;
     if (!Number.isFinite(until)) throw new Error("bad --before");
     const text = { Prefer: 'outlook.body-content-type="text"' };
@@ -393,6 +393,8 @@ export function createReader(deps: ReaderDeps) {
       link: typeof mail.webLink === "string" ? mail.webLink : "",
       messages: mailMessages(thread, me, await filesOf(thread)),
       more,
+      // The earliest time among the mails read, drafts included: the page before this one starts there.
+      oldest: ((times) => (times.length ? new Date(Math.min(...times)).toISOString() : ""))(thread.map((m) => Date.parse(String(m?.receivedDateTime ?? ""))).filter(Number.isFinite)),
     };
   }
 

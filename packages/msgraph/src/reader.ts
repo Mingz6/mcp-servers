@@ -287,8 +287,10 @@ export async function readChat(chatId: string, top = 40): Promise<ReaderMessage[
 /**
  * One page of a chat, oldest first: the newest `top`, or with `before` (a message's time) the `top` just older than
  * it. `more`: the page came back full, so older messages may be left (a full last page costs one empty read).
+ * `oldest`: the time of the page's oldest message as Graph gave it, rows this reader leaves out included, so the page
+ * before it starts there.
  */
-export async function readChatPage(chatId: string, top = 40, before = "", get: Get = graphFetch): Promise<{ messages: ReaderMessage[]; more: boolean }> {
+export async function readChatPage(chatId: string, top = 40, before = "", get: Get = graphFetch): Promise<{ messages: ReaderMessage[]; more: boolean; oldest: string }> {
   const until = before ? (AT.test(before) ? Date.parse(before) : NaN) : 0;
   if (!Number.isFinite(until)) throw new Error("bad --before");
   const size = Math.min(top, 50);
@@ -299,7 +301,14 @@ export async function readChatPage(chatId: string, top = 40, before = "", get: G
   return {
     messages: value.map((m) => toReaderMessage(m, me.id)).filter((m): m is ReaderMessage => m !== null).reverse(),
     more: value.length >= size,
+    oldest: oldestOf(value, "createdDateTime"),
   };
+}
+
+/** The earliest time among Graph's rows, as an ISO time, or "" when none reads as one. */
+function oldestOf(rows: any[], field: string): string {
+  const times = rows.map((r) => Date.parse(String(r?.[field] ?? ""))).filter(Number.isFinite);
+  return times.length ? new Date(Math.min(...times)).toISOString() : "";
 }
 
 /** A message's time as a search hit gives it: an ISO time with a zone, nothing Date.parse would guess at. */
@@ -310,7 +319,7 @@ const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2
  * to and with it. Graph pages a chat newest first only (a later-than filter with that order is refused), so an older
  * message ends its page; `older` says the page does not reach the newest.
  */
-export async function readChatAround(chatId: string, at: string, top = 50, get: Get = graphFetch): Promise<{ messages: ReaderMessage[]; older: boolean; more: boolean }> {
+export async function readChatAround(chatId: string, at: string, top = 50, get: Get = graphFetch): Promise<{ messages: ReaderMessage[]; older: boolean; more: boolean; oldest: string }> {
   const hit = AT.test(at) ? Date.parse(at) : NaN;
   if (!Number.isFinite(hit)) throw new Error("bad --at");
   const path = `/me/chats/${encodeURIComponent(chatId)}/messages`;
@@ -320,9 +329,9 @@ export async function readChatAround(chatId: string, at: string, top = 50, get: 
   const value: any[] = newest.value || [];
   const oldest = Date.parse(value[value.length - 1]?.createdDateTime ?? "");
   const full = (list: any[]) => list.length >= Number(page.$top);
-  if (!full(value) || !(oldest > hit)) return { messages: shown(value), older: false, more: full(value) };
+  if (!full(value) || !(oldest > hit)) return { messages: shown(value), older: false, more: full(value), oldest: oldestOf(value, "createdDateTime") };
   const data = await get(path, { ...page, $filter: `createdDateTime lt ${new Date(hit + 1).toISOString()}` });
-  return { messages: shown(data.value || []), older: true, more: full(data.value || []) };
+  return { messages: shown(data.value || []), older: true, more: full(data.value || []), oldest: oldestOf(data.value || [], "createdDateTime") };
 }
 
 export interface ChatHit {
@@ -491,7 +500,7 @@ async function attachmentsOf(thread: any[], get: Get): Promise<Map<string, Reade
  * The conversation one mail belongs to, oldest first, his own replies included, with the attachments of its newest
  * mails. When Graph refuses the conversation filter, the one mail alone, whole.
  */
-export async function readMailThread(messageId: string, get: Get = graphFetch, before = ""): Promise<{ subject: string; link: string; messages: ReaderMessage[]; more: boolean }> {
+export async function readMailThread(messageId: string, get: Get = graphFetch, before = ""): Promise<{ subject: string; link: string; messages: ReaderMessage[]; more: boolean; oldest: string }> {
   const until = before ? (AT.test(before) ? Date.parse(before) : NaN) : 0;
   if (!Number.isFinite(until)) throw new Error("bad --before");
   const text = { Prefer: 'outlook.body-content-type="text"' };
@@ -534,6 +543,7 @@ export async function readMailThread(messageId: string, get: Get = graphFetch, b
     link: typeof mail.webLink === "string" ? mail.webLink : "",
     messages: mailMessages(thread, me.mail, await attachmentsOf(thread, get)),
     more,
+    oldest: oldestOf(thread, "receivedDateTime"),
   };
 }
 

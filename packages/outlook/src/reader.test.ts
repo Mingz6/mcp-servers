@@ -378,6 +378,7 @@ test("mail-thread: more while the sorted page is full; --before reads the 25 jus
   const last = createReader({ fetch: graph(page(2, 30)).fetch, token: async () => "tok", retryMs: 1 });
   const older = await last.readMailThread("m0", "2026-12-03T11:00:00Z");
   assert.deepEqual([older.more, older.messages.map((m) => m.id)], [false, ["m31", "m30"]]);
+  assert.equal(older.oldest, "2026-12-03T05:00:00.000Z", "the page's oldest time, the cursor for the page before it");
   const none = createReader({ fetch: graph([]).fetch, token: async () => "tok", retryMs: 1 });
   assert.deepEqual((await none.readMailThread("m0", "2026-12-03T11:00:00Z")).messages, [], "the opened mail is not shown again as an older one");
   const unsorted = createReader({ fetch: graph(page(25), true).fetch, token: async () => "tok", retryMs: 1 });

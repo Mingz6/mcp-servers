@@ -493,6 +493,7 @@ test("a chat's page: the newest, or the one just older than a time; more only wh
   const { get, calls } = fakeGet((path, params) => path === "/me" ? { id: ME } : { value: params.$filter ? page(7) : page(40) });
   const newest = await readChatPage("19:c1@thread.v2", 40, "", get);
   assert.deepEqual([newest.more, newest.messages.length, newest.messages[0].id, newest.messages.at(-1)!.id], [true, 40, "61", "100"]);
+  assert.equal(newest.oldest, "2026-12-04T11:21:00.000Z", "the page's oldest time, the cursor for the page before it");
   assert.equal(calls.at(-1)!.params.$filter, undefined);
   const older = await readChatPage("19:c1@thread.v2", 40, "2026-12-04T11:21:00.000Z", get);
   const asked = calls.filter((c) => c.path.endsWith("/messages")).at(-1)!;
@@ -529,6 +530,7 @@ test("mail-thread: more while the sorted page is full; --before reads the 25 jus
   const full = answers(Array.from({ length: 25 }, (_, i) => mail(i)));
   const newest = await readMailThread(first, full.get);
   assert.deepEqual([newest.more, newest.messages.length], [true, 25]);
+  assert.equal(newest.oldest, "2026-12-03T12:00:00.000Z");
   const older = await readMailThread(first, full.get, "2026-12-03T11:00:00Z");
   const asked = full.calls.filter((c) => c.path === "/me/messages").at(-1)!;
   assert.equal(asked.params.$filter, "receivedDateTime lt 2026-12-03T11:00:00.000Z and conversationId eq 'c''1'");
