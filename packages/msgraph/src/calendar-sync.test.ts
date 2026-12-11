@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyScript, asText, eventProps, plan, tagFor } from "./calendar-sync.js";
-import type { CalendarSlot } from "./teams-graph.js";
+import { applyScript, asText, createLines, eventProps, notesFor, plan, tagFor } from "./calendar-sync.js";
+import { agendaText, type CalendarSlot } from "./teams-graph.js";
 
 const slot = (over: Partial<CalendarSlot> = {}): CalendarSlot => ({
   id: "AAMkAGI2",
@@ -11,7 +11,55 @@ const slot = (over: Partial<CalendarSlot> = {}): CalendarSlot => ({
   isAllDay: false,
   location: "Teams",
   joinUrl: "https://teams.microsoft.com/meet/123?p=abc",
+  reminder: 15,
+  organizer: "Pat Lee",
+  response: "accepted",
+  showAs: "busy",
+  preview: "",
   ...over,
+});
+
+test("notes: organizer, an answer that isn't a yes, an unusual show-as, the agenda", () => {
+  assert.deepEqual(notesFor(slot()), ["Organizer: Pat Lee"]);
+  assert.deepEqual(notesFor(slot({ organizer: "", response: "organizer" })), []);
+  assert.deepEqual(
+    notesFor(slot({ response: "tentativelyAccepted", showAs: "tentative", preview: "Agenda: demo" })),
+    ["Organizer: Pat Lee", "Your answer: tentative", "Agenda: demo"],
+  );
+  assert.deepEqual(notesFor(slot({ organizer: "", response: "notResponded", showAs: "oof" })), [
+    "Your answer: not answered yet",
+    "Shown as: out of office",
+  ]);
+});
+
+test("the Teams join footer is cut from the agenda", () => {
+  assert.equal(agendaText("Agenda: review\r\n  demo ________________________________ Microsoft Teams meeting Join"), "Agenda: review demo");
+  assert.equal(agendaText("Microsoft Teams Need help? Join the meeting now"), "");
+  assert.equal(agendaText(""), "");
+});
+
+test("a changed reminder, organizer, answer or agenda rewrites the copy", () => {
+  for (const change of [{ reminder: 5 }, { reminder: null }, { organizer: "Sam" }, { response: "notResponded" }, { preview: "new" }]) {
+    assert.notEqual(tagFor(slot(change)), tagFor(slot()), JSON.stringify(change));
+  }
+});
+
+test("notes keep their line breaks and end with the tag", () => {
+  const props = eventProps(slot({ preview: 'say "hi"' }));
+  assert.ok(props.includes(`description:("Organizer: Pat Lee" & linefeed & "say \\"hi\\"" & linefeed & "" & linefeed & "${tagFor(slot({ preview: 'say "hi"' }))}")`));
+});
+
+test("Outlook's reminder becomes the only alert; no reminder, no alert line", () => {
+  const lines = createLines(slot());
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].startsWith("    set ev to make new event"));
+  assert.equal(lines[1], "    tell ev to make new display alarm at end of display alarms with properties {trigger interval:-15}");
+  assert.equal(createLines(slot({ reminder: 420, isAllDay: true }))[1].endsWith("{trigger interval:-420}"), true);
+  for (const reminder of [null, 15.5, -1, Number.NaN, 99_999]) {
+    const one = createLines(slot({ reminder }));
+    assert.equal(one.length, 1, String(reminder));
+    assert.ok(one[0].startsWith("    make new event"));
+  }
 });
 
 test("same event, same tag; any copied field changing changes the tag", () => {
@@ -67,5 +115,6 @@ test("the join link goes in the URL field only when it is a whole https link", (
 test("the apply script deletes before it creates", () => {
   const s = applyScript({ create: [slot()], remove: ["[crna:0123456789abcdef:0123456789]"], unchanged: 0 });
   assert.ok(s.indexOf("delete (every event") < s.indexOf("make new event"));
+  assert.ok(s.indexOf("make new event") < s.indexOf("make new display alarm"));
   assert.ok(s.includes('set c to calendar "CRNA"'));
 });

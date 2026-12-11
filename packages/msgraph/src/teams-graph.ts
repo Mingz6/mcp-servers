@@ -614,6 +614,17 @@ export interface CalendarSlot {
   isAllDay: boolean;
   location: string;
   joinUrl: string; // Teams join link, "" when the meeting has none
+  reminder: number | null; // Outlook's reminder, minutes before start; null when it is off
+  organizer: string; // "" when Ming organizes it
+  response: string; // Graph responseStatus.response: accepted, tentativelyAccepted, notResponded, organizer, none
+  showAs: string; // busy, free, tentative, oof, workingElsewhere, unknown
+  preview: string; // the start of the body as plain text, Teams' join footer cut off
+}
+
+// The Teams invite footer (a line of underscores, then "Microsoft Teams meeting", join links,
+// dial-in numbers) says nothing the URL field doesn't.
+export function agendaText(bodyPreview: string): string {
+  return bodyPreview.split(/_{5,}|Microsoft Teams (?:meeting|Need help)/)[0].replace(/\s+/g, " ").trim();
 }
 
 // Every occurrence in the window that isn't cancelled, all pages. No Prefer header, so Graph
@@ -624,7 +635,9 @@ export async function listCalendarSlots(start: Date, end: Date): Promise<Calenda
     startDateTime: start.toISOString(),
     endDateTime: end.toISOString(),
     $top: "200",
-    $select: "id,subject,start,end,isAllDay,location,onlineMeeting,isCancelled",
+    $select:
+      "id,subject,start,end,isAllDay,location,onlineMeeting,isCancelled," +
+      "isReminderOn,reminderMinutesBeforeStart,organizer,isOrganizer,responseStatus,showAs,bodyPreview",
   });
   for (;;) {
     for (const e of data.value ?? []) {
@@ -640,6 +653,11 @@ export async function listCalendarSlots(start: Date, end: Date): Promise<Calenda
         isAllDay: Boolean(e.isAllDay),
         location: e.location?.displayName || "",
         joinUrl: e.onlineMeeting?.joinUrl || "",
+        reminder: e.isReminderOn && Number.isFinite(e.reminderMinutesBeforeStart) ? e.reminderMinutesBeforeStart : null,
+        organizer: e.isOrganizer ? "" : e.organizer?.emailAddress?.name || "",
+        response: e.responseStatus?.response || "none",
+        showAs: e.showAs || "unknown",
+        preview: agendaText(e.bodyPreview || ""),
       });
     }
     const next = data["@odata.nextLink"];

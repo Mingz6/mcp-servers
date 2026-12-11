@@ -1,13 +1,17 @@
-// One-way copy of the work calendar (Graph /me/calendarView) into a local "CRNA" calendar in
-// macOS Calendar, for a Mac that can't add the Exchange account. launchd runs it every hour
-// through calendar-sync.sh. Copies subject, times, all-day, location and the Teams join link
-// (into the URL field) only: no body, no attendees. Each copy's notes hold a [crna:key:fingerprint]
-// tag, which is how the next run finds what changed. Silent token only: an expired sign-in logs
-// one line and exits 0.
+// One-way copy of the work calendar (Graph /me/calendarView) into the "CRNA" calendar of the
+// iCloud China account in macOS Calendar, so the Mac and the iPhone show the same meetings at
+// the right times. The iPhone's own work account shows recurring Alberta-zone series an hour
+// late (since BC and Alberta both dropped DST on 2026-11-01), so its Calendars are off there and
+// this copy is the only one. launchd runs it every hour through calendar-sync.sh.
 //
-// It never creates the calendar: Calendar's "make new calendar" picks the account itself, and a
-// copy in iCloud would show every meeting twice on an iPhone that has the CRNA account. Make it
-// once by hand (On My Mac).
+// Copies subject, times, all-day, location, the Teams join link (URL field), Outlook's reminder
+// (as the alert) and, in the notes, the organizer, your answer when it isn't a yes, and the start
+// of the agenda. No attendees. Each copy's notes end with a [crna:key:fingerprint] tag, which is
+// how the next run finds what changed. Silent token only: an expired sign-in logs one line and
+// exits 0.
+//
+// It never creates the calendar: Calendar's "make new calendar" puts it under On My Mac, which
+// never reaches the phone. Make it once by hand: File > New Calendar > iCloud China Account.
 //
 //   calendar-sync.js            sync
 //   calendar-sync.js --dry-run  print what would change, touch nothing
@@ -22,15 +26,42 @@ process.env.MSGRAPH_MCP_TENANT_ID ||= process.env.TEAMS_MCP_TENANT_ID;
 process.env.MSGRAPH_MCP_SILENT_ONLY = "1";
 
 const CALENDAR = "CRNA";
-const DAYS_BACK = 7;
-const DAYS_AHEAD = 60;
+// The phone has no other copy, so keep a quarter of history and four months ahead.
+const DAYS_BACK = 90;
+const DAYS_AHEAD = 120;
 const DAY_MS = 86_400_000;
 const TAG = /\[crna:[0-9a-f]{16}:[0-9a-f]{10}\]/g;
 
 const sha1 = (s: string) => createHash("sha1").update(s).digest("hex");
 
+const ANSWER: Record<string, string> = {
+  tentativelyAccepted: "tentative",
+  notResponded: "not answered yet",
+  none: "not answered yet",
+};
+const SHOWN_AS: Record<string, string> = { free: "free", oof: "out of office", workingElsewhere: "working elsewhere" };
+
+// The readable part of the notes, one entry per line; the tag goes after it.
+export function notesFor(slot: CalendarSlot): string[] {
+  const lines: string[] = [];
+  if (slot.organizer) lines.push(`Organizer: ${slot.organizer}`);
+  if (ANSWER[slot.response]) lines.push(`Your answer: ${ANSWER[slot.response]}`);
+  if (SHOWN_AS[slot.showAs]) lines.push(`Shown as: ${SHOWN_AS[slot.showAs]}`);
+  if (slot.preview) lines.push(slot.preview);
+  return lines;
+}
+
 export function tagFor(slot: CalendarSlot): string {
-  const fingerprint = [slot.subject, slot.start, slot.end, slot.isAllDay, slot.location, slot.joinUrl].join("\u0001");
+  const fingerprint = [
+    slot.subject,
+    slot.start,
+    slot.end,
+    slot.isAllDay,
+    slot.location,
+    slot.joinUrl,
+    slot.reminder,
+    ...notesFor(slot),
+  ].join("\u0001");
   return `[crna:${sha1(slot.id).slice(0, 16)}:${sha1(fingerprint).slice(0, 10)}]`;
 }
 
@@ -78,10 +109,23 @@ export function eventProps(slot: CalendarSlot): string {
   }
   // A cut-off link would open the wrong meeting, so a link that doesn't fit is dropped.
   const url = /^https:\/\/\S+$/.test(slot.joinUrl) && slot.joinUrl.length <= 2000 ? `, url:${asText(slot.joinUrl, 2000)}` : "";
+  // asText flattens line breaks, so the notes are joined in AppleScript.
+  const notes = [...notesFor(slot), "", tagFor(slot)].map((l) => asText(l)).join(" & linefeed & ");
   return (
     `{summary:${asText(slot.subject)}, start date:${start}, end date:${end}, ` +
-    `allday event:${slot.isAllDay}, location:${asText(slot.location)}, description:${asText(tagFor(slot))}${url}}`
+    `allday event:${slot.isAllDay}, location:${asText(slot.location)}, description:(${notes})${url}}`
   );
+}
+
+// Outlook's reminder as the copy's only alert. Integer minutes only, so nothing else reaches the script.
+export function createLines(slot: CalendarSlot): string[] {
+  const make = `make new event at end of events of c with properties ${eventProps(slot)}`;
+  const minutes = slot.reminder;
+  if (minutes === null || !Number.isInteger(minutes) || minutes < 0 || minutes > 40_320) return [`    ${make}`];
+  return [
+    `    set ev to ${make}`,
+    `    tell ev to make new display alarm at end of display alarms with properties {trigger interval:${-minutes}}`,
+  ];
 }
 
 export function applyScript(p: Plan): string {
@@ -100,7 +144,7 @@ export function applyScript(p: Plan): string {
     `    set c to calendar ${asText(CALENDAR)}`,
     // A failed delete is retried next run: the stale tag is still there and still unwanted.
     ...p.remove.map((tag) => `    try\n      delete (every event of c whose description contains ${asText(tag)})\n    end try`),
-    ...p.create.map((s) => `    make new event at end of events of c with properties ${eventProps(s)}`),
+    ...p.create.flatMap(createLines),
     "  end timeout",
     "end tell",
   ].join("\n");
@@ -169,7 +213,7 @@ async function main(): Promise<void> {
 
   const read = await osascript(READ_SCRIPT);
   if (read === "NO_CALENDAR") {
-    log(`no "${CALENDAR}" calendar: create it in Calendar under On My Mac, never iCloud`);
+    log(`no "${CALENDAR}" calendar: create it in Calendar with File > New Calendar > iCloud China Account`);
     return;
   }
   const p = plan(remote, read);
