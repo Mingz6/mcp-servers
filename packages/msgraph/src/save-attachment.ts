@@ -48,6 +48,46 @@ export function fileName(name: string): string {
   return EMPTY.test(cut) ? FALLBACK_NAME + ext : cut + ext;
 }
 
+/** `name`, a fileName() result, with "-n" before its extension, the stem cut so the whole still fits like fileName's. */
+function numberedName(name: string, n: number): string {
+  const suffix = `-${n}`;
+  const ext = nameBytes(extname(name)) <= EXT_BYTES ? extname(name) : "";
+  // name is at most NAME_BYTES, so at most suffix's few bytes are cut and the stem never runs out.
+  const stem = Array.from(name.slice(0, name.length - ext.length));
+  while (nameBytes(stem.join("") + suffix + ext) > NAME_BYTES) stem.pop();
+  return stem.join("") + suffix + ext;
+}
+
+/**
+ * The names one mail's attachments save as: fileName() of each, then "-2", "-3"... before the extension of any name an
+ * earlier one already has, so a list never shows one name for two files. Letter case is ignored in that check because
+ * the Mac's file system ignores it. ["image.png", "image.png", "Image.png"] gives "image.png", "image-2.png" and
+ * "Image-3.png"; a sender's own "image-2.png" keeps its name and the copy moves on to the next free number.
+ */
+export function distinctFileNames(names: readonly string[]): string[] {
+  const clean = names.map(fileName);
+  const key = (name: string) => name.toLowerCase();
+  const taken = new Set(clean.map(key));
+  const kept = new Set<string>();
+  const lastNumber = new Map<string, number>();
+  return clean.map((name) => {
+    if (!kept.has(key(name))) {
+      kept.add(key(name));
+      return name;
+    }
+    // Counting on from the last number this name got keeps a mail with thousands of "image.png" linear.
+    let n = lastNumber.get(key(name)) ?? 1;
+    let next: string;
+    do {
+      next = numberedName(name, ++n);
+    } while (taken.has(key(next)));
+    lastNumber.set(key(name), n);
+    taken.add(key(next));
+    kept.add(key(next));
+    return next;
+  });
+}
+
 /**
  * Writes one attachment to a new folder of its own under the temp folder's `folder`, and returns its path. Two files
  * with one name (every Outlook mail's "image001.png") never land on one path, so a path handed back earlier still
@@ -65,12 +105,16 @@ export async function saveAttachment(folder: string, name: string, bytes: Uint8A
 /** The MIME type a content type starts with: "application/pdf" of "application/pdf; name=x.pdf". */
 const MIME_TYPE = /^[A-Za-z0-9][\w.+-]*\/[\w.+-]+/;
 
+/** Only the MIME type a sender's content type starts with, so nothing after it (a line break, "$(id)") is shown. */
+export function mimeType(contentType: string): string {
+  return MIME_TYPE.exec(contentType)?.[0] ?? "application/octet-stream";
+}
+
 /**
  * The download tools' reply. The sender picks the attachment's name and type, so the reply shows the saved file's name
  * and only the MIME type the type starts with: "invoice.pdf\nSaved to: /Users/..." can't add a line the agent takes for
  * the path.
  */
 export function savedReply(path: string, contentType: string, size: number): string {
-  const type = MIME_TYPE.exec(contentType)?.[0] ?? "application/octet-stream";
-  return `Downloaded: ${basename(path)}\nType: ${type}\nSize: ${(size / 1024).toFixed(1)} KB\nSaved to: ${path}`;
+  return `Downloaded: ${basename(path)}\nType: ${mimeType(contentType)}\nSize: ${(size / 1024).toFixed(1)} KB\nSaved to: ${path}`;
 }

@@ -10,7 +10,7 @@ import {
     readMessage,
     searchMail,
 } from "./imap-client.js";
-import { fileName, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
+import { mimeType, saveAttachment, savedReply } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "imap-mail",
@@ -33,11 +33,15 @@ function formatDate(iso: string | null): string {
 const MAX_UID = 4294967295;
 const uidSchema = z.number().int().min(1).max(MAX_UID);
 
+// Bidirectional controls (U+202E and the rest) are dropped: they change the order a reader sees, so a subject with
+// "Invoice\u202Egnp.exe" reads "Invoiceexe.png".
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
 // Text from a mail's headers (subject, sender, recipients) is shown on one line. An encoded line break in
 // it could otherwise add a line of its own, such as a fake "UID: 1" under another mail. U+0085, U+2028 and U+2029 end a
 // line for many readers too.
 function oneLine(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
+  return text.replace(BIDI_CONTROLS, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
 }
 
 // --- Tools ---
@@ -166,10 +170,10 @@ server.tool(
         return { content: [{ type: "text" as const, text: "No attachments on this email." }] };
       }
 
-      // The name a download saves the file as, and only the MIME type: the sender picks both, and an agent may build a
-      // command from this list.
+      // The name a download saves the file as (two files never share one), and only the MIME type: the sender picks
+      // both, and an agent may build a command from this list.
       const lines = attachments.map(
-        (a) => `${a.index}. ${fileName(a.filename)}\n   Type: ${mimeType(a.contentType)} | Size: ${(a.size / 1024).toFixed(1)} KB`
+        (a) => `${a.index}. ${a.filename}\n   Type: ${mimeType(a.contentType)} | Size: ${(a.size / 1024).toFixed(1)} KB`
       );
 
       return {

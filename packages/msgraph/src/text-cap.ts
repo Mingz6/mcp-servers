@@ -63,3 +63,17 @@ export function capNewestLines(lines: string[], maxChars?: number): CappedLines 
     note: `[maxChars ${maxChars}: the newest message cut after ${kept.length} of ${newest.length} chars${olderPart}. Raise maxChars to read more.]\n`,
   };
 }
+
+// Bidirectional controls (U+202E and the rest) are dropped: they change the order a reader sees, so a subject with
+// "Invoice\u202Egnp.exe" reads "Invoiceexe.png".
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Text someone else picked, shown on one line: a mail's subject, sender, recipients and preview, an invite's subject,
+ * organizer and location, a Teams chat's topic and members. A line break in it could otherwise add a line of its own,
+ * such as a fake "ID:" under another mail or chat, a second "--- Body ---" or "Meeting link:". U+0085, U+2028 and U+2029
+ * end a line for many readers too. imap-mail and outlook use the same rule.
+ */
+export function oneLine(text: string): string {
+  return text.replace(BIDI_CONTROLS, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
+}

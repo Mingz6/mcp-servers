@@ -1,4 +1,5 @@
 import { getAccessToken } from "./auth.js";
+import { oneLine } from "./text-cap.js";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 
@@ -148,15 +149,16 @@ export async function listChats(top = 20): Promise<ChatSummary[]> {
   const results: ChatSummary[] = [];
   const mapChat = (chat: any): ChatSummary => ({
     id: chat.id,
-    topic: chat.topic,
+    // Whoever made the chat picks its topic, and each member their own name; one line each, like a mail's subject.
+    topic: chat.topic ? oneLine(chat.topic) : chat.topic,
     chatType: chat.chatType,
     lastUpdated:
       chat.lastMessagePreview?.createdDateTime || chat.createdDateTime,
     members: (chat.members || [])
-      .map((m: any) => m.displayName)
+      .map((m: any) => oneLine(m.displayName || ""))
       .filter(Boolean),
     lastMessage: chat.lastMessagePreview?.body?.content
-      ? truncate(stripHtml(chat.lastMessagePreview.body.content), 120)
+      ? oneLine(truncate(stripHtml(chat.lastMessagePreview.body.content), 120))
       : undefined,
   });
 
@@ -581,17 +583,18 @@ export async function getCalendarEvents(
     { Prefer: 'outlook.timezone="America/Edmonton"' }
   );
 
+  // The invite's sender picks its subject, organizer name, location and preview: one line each, like a mail's subject.
   let events: CalendarEvent[] = (data.value || []).map((e: any) => ({
     id: e.id,
-    subject: e.subject || "(no subject)",
+    subject: oneLine(e.subject || "") || "(no subject)",
     start: e.start?.dateTime || "",
     end: e.end?.dateTime || "",
     isAllDay: e.isAllDay || false,
-    location: e.location?.displayName || "",
-    organizer: e.organizer?.emailAddress?.name || "",
+    location: oneLine(e.location?.displayName || ""),
+    organizer: oneLine(e.organizer?.emailAddress?.name || ""),
     isOnline: e.isOnlineMeeting || false,
     onlineUrl: e.onlineMeeting?.joinUrl || null,
-    bodyPreview: truncate(e.bodyPreview || "", 200),
+    bodyPreview: oneLine(truncate(e.bodyPreview || "", 200)),
   }));
 
   if (filter) {
@@ -697,7 +700,7 @@ export async function listRecentMeetings(daysBack = 30, limit = 10): Promise<Mee
     if (!e.isOnlineMeeting || !e.onlineMeeting?.joinUrl) continue;
     meetings.push({
       id: e.id,
-      subject: e.subject || "(no subject)",
+      subject: oneLine(e.subject || "") || "(no subject)",
       start: e.start?.dateTime || "",
       joinUrl: e.onlineMeeting?.joinUrl || null,
     });
@@ -860,7 +863,8 @@ async function findOnlineMeeting(meetingName: string, meetingDate?: string): Pro
     throw new Error(`No Teams meetings found matching "${meetingName}"${meetingDate ? ` on ${meetingDate}` : " in the last 30 days"}. Try teams_list_recent_meetings to browse available meetings. Ad hoc calls aren't on the calendar: pass the callId from teams_read_chat instead.`);
   }
 
-  const event = candidates[0];
+  // The subject goes into the transcript's and the notes' "Meeting:" line and into errors, so it stays on that line.
+  const event = { ...candidates[0], subject: oneLine(candidates[0].subject || "") || "(no subject)" };
   const onlineMeetingId = await resolveOnlineMeetingId(event.onlineMeeting.joinUrl);
   if (!onlineMeetingId) {
     throw new Error(`Could not resolve online meeting ID for "${event.subject}". The meeting may be cross-tenant or the join URL is no longer valid.`);

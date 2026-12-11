@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { fileName, saveAttachment } from "./save-attachment.js";
+import { distinctFileNames, fileName, saveAttachment } from "./save-attachment.js";
 
 // saveAttachment writes under the temp folder; this file's saves go to one of its own, removed at the end.
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "save-attachment-test-")));
@@ -162,4 +162,43 @@ test("two spellings of one name give one file name, and two saves of it never sh
   const second = await saveAttachment("spelling-test", decomposed, Buffer.from("second"));
   assert.notEqual(first, second);
   assert.deepEqual([readFileSync(first, "utf8"), readFileSync(second, "utf8")], ["first", "second"]);
+});
+
+test("distinctFileNames: one mail's attachments never share a name, and a name with no twin is left alone", () => {
+  assert.deepEqual(distinctFileNames(["image.png", "image.png", "image.png"]), ["image.png", "image-2.png", "image-3.png"]);
+  assert.deepEqual(distinctFileNames(["发票.pdf", "合同.pdf"]), ["发票.pdf", "合同.pdf"]);
+  assert.deepEqual(distinctFileNames([]), []);
+  // The sender's own "image-2.png" keeps its name wherever it sits; the copy moves on to the next free number.
+  assert.deepEqual(distinctFileNames(["image.png", "image.png", "image-2.png"]), ["image.png", "image-3.png", "image-2.png"]);
+  assert.deepEqual(distinctFileNames(["image-2.png", "image.png", "image.png"]), ["image-2.png", "image.png", "image-3.png"]);
+  // Two names fileName() makes one, and two that differ only in letter case, which the Mac's file system takes as one.
+  assert.deepEqual(distinctFileNames(["a b.pdf", "a_b.pdf", "A_B.pdf"]), ["a_b.pdf", "a_b-2.pdf", "A_B-3.pdf"]);
+  assert.deepEqual(distinctFileNames(["...", "", "$$"]), ["attachment", "attachment-2", "attachment-3"]);
+  assert.deepEqual(distinctFileNames(["notes", "notes", "archive.tar.gz", "archive.tar.gz"]), ["notes", "notes-2", "archive.tar.gz", "archive.tar-2.gz"]);
+});
+
+test("distinctFileNames: a numbered name still fits 200 bytes, keeps its extension, and saves as listed", async () => {
+  const long = "报".repeat(66) + "x.pdf"; // 198 + 5 = 203 bytes, cut by fileName to 200
+  const longExt = "a." + "b".repeat(198); // an extension over 16 bytes is cut like the rest of the name
+  for (const raw of [long, longExt, "x".repeat(196) + ".pdf"]) {
+    const names = distinctFileNames([raw, raw, raw]);
+    assert.equal(new Set(names).size, 3, JSON.stringify(names));
+    for (const name of names) {
+      assert.ok(Buffer.byteLength(name) <= 200, `${Buffer.byteLength(name)} bytes`);
+      assert.match(name, INERT);
+      assert.equal(fileName(name), name, "fileName leaves a numbered name as it is");
+    }
+    assert.ok(names[1].endsWith("-2.pdf") || !raw.endsWith(".pdf"), names[1]);
+  }
+  const [first, second] = distinctFileNames(["report.pdf", "report.pdf"]);
+  assert.equal((await saveAttachment("dup-test", second, new Uint8Array())).split("/").pop(), second);
+  assert.notEqual(first, second);
+});
+
+test("distinctFileNames: 20,000 attachments with one name are numbered in one pass", () => {
+  const started = performance.now();
+  const names = distinctFileNames(Array.from({ length: 20_000 }, () => "image.png"));
+  assert.equal(new Set(names).size, 20_000);
+  assert.equal(names[19_999], "image-20000.png");
+  assert.ok(performance.now() - started < 2_000, `${Math.round(performance.now() - started)} ms`);
 });

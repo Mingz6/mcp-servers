@@ -668,6 +668,33 @@ test("download: two attachments with the same name keep both files", async () =>
   }
 });
 
+test("attachments: two files with one name are listed under two names, and each name downloads its own file", async () => {
+  // Every Outlook mail's "image001.png": an agent that picks a file by its name from the list must get the one it named.
+  fake.reset();
+  const uid = fake.add(mail({
+    subject: "scan",
+    attachments: [
+      { filename: "image.png", content: "FIRST" },
+      { filename: "image.png", content: "SECOND" },
+      { filename: "Image.png", content: "THIRD" },
+      { filename: "image-2.png", content: "FOURTH" },
+    ],
+  }));
+  const s = await start();
+  try {
+    const list = await call(s.client, "imap_attachments", { uid });
+    const shown = linesOf(list.text).map((l) => /^\d+\. (.*)$/.exec(l)?.[1]).filter((n): n is string => n !== undefined);
+    assert.deepEqual(shown, ["image.png", "image-3.png", "Image-4.png", "image-2.png"], JSON.stringify(list.text));
+    for (const [index, content] of ["FIRST", "SECOND", "THIRD", "FOURTH"].entries()) {
+      const saved = savedPath((await call(s.client, "imap_download_attachment", { uid, index })).text);
+      assert.equal(basename(saved), shown[index], `the list and the saved file agree for ${index}`);
+      assert.equal(readFileSync(saved, "utf8"), content);
+    }
+  } finally {
+    await s.client.close();
+  }
+});
+
 test("download: Chinese names stay readable and do not collide", async () => {
   fake.reset();
   const a = fake.add(mail({ subject: "a", attachments: [{ filename: "发票.pdf", content: "INVOICE" }] }));
@@ -956,3 +983,24 @@ test("missing env vars are named, not a crash", async () => {
   }
 });
 
+
+test("inbox, search, read: bidirectional controls in a subject, sender or Cc are dropped", async () => {
+  // U+202E shows "Invoice‮gnp.exe" as "Invoiceexe.png"; the other bidirectional controls reorder text too.
+  fake.reset();
+  const uid = fake.add(mail({
+    subject: encodedWord("Invoice ‮gnp.exe‬ for ⁦you⁩‏؜ now"),
+    from: `${encodedWord("Bank‭ Support‎")} <bank@example.com>`,
+    cc: `${encodedWord("Audit⁧")} <audit@example.com>`,
+  }));
+  const s = await start();
+  try {
+    for (const [tool, args] of [["imap_inbox", { count: 1 }], ["imap_search", { query: "bank@example.com" }], ["imap_read", { uid }]] as const) {
+      const r = await call(s.client, tool, args);
+      assert.doesNotMatch(r.text, /[؜‎‏‪-‮⁦-⁩]/, `${tool}: ${JSON.stringify(r.text)}`);
+      assert.ok(r.text.includes("Invoice gnp.exe for you now"), `${tool}, the subject is kept, in the order it was sent: ${JSON.stringify(r.text)}`);
+      assert.ok(r.text.includes("Bank Support"), `${tool}: ${JSON.stringify(r.text)}`);
+    }
+  } finally {
+    await s.client.close();
+  }
+});

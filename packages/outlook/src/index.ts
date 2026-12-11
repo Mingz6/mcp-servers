@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { createDraft, deleteDrafts, downloadAttachment, listAttachments, listFolderMessages, listInbox, listUnread, markAsRead, readMessage, replyToMessage, searchMail, sendMail } from "./graph.js";
-import { saveAttachment, savedReply } from "./save-attachment.js";
+import { distinctFileNames, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "outlook",
@@ -15,6 +15,17 @@ function toolError(err: unknown) {
     content: [{ type: "text" as const, text: `Error: ${message}` }],
     isError: true as const,
   };
+}
+
+// Bidirectional controls (U+202E and the rest) are dropped: they change the order a reader sees, so a subject with
+// "Invoice\u202Egnp.exe" reads "Invoiceexe.png".
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+// Text from a mail's headers (subject, sender, recipients) and its preview is shown on one line. The sender picks it,
+// and a line break in it could otherwise add a line of its own, such as a fake "ID:" under another mail or a second
+// "--- Body ---". U+0085, U+2028 and U+2029 end a line for many readers too. imap-mail uses the same rule.
+function oneLine(text: string): string {
+  return text.replace(BIDI_CONTROLS, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
 }
 
 function formatDate(iso: string): string {
@@ -60,9 +71,9 @@ server.tool(
         const attach = m.hasAttachments ? " 📎" : "";
         const importance = m.importance === "high" ? " ❗" : "";
         return [
-          `${read}${i + 1}. ${m.subject}${importance}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${read}${i + 1}. ${oneLine(m.subject)}${importance}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -111,9 +122,9 @@ server.tool(
       const lines = messages.map((m, i) => {
         const attach = m.hasAttachments ? " 📎" : "";
         return [
-          `${i + 1}. ${m.subject}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${i + 1}. ${oneLine(m.subject)}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -145,10 +156,10 @@ server.tool(
       const msg = await readMessage(messageId);
 
       const parts = [
-        `Subject: ${msg.subject}`,
-        `From: ${msg.from}`,
-        `To: ${msg.to.join(", ")}`,
-        msg.cc.length > 0 ? `CC: ${msg.cc.join(", ")}` : null,
+        `Subject: ${oneLine(msg.subject)}`,
+        `From: ${oneLine(msg.from)}`,
+        `To: ${oneLine(msg.to.join(", "))}`,
+        msg.cc.length > 0 ? `CC: ${oneLine(msg.cc.join(", "))}` : null,
         `Date: ${formatDate(msg.receivedAt)}`,
         `Importance: ${msg.importance}`,
         msg.hasAttachments ? "Attachments: Yes" : null,
@@ -233,9 +244,9 @@ server.tool(
         const attach = m.hasAttachments ? " 📎" : "";
         const importance = m.importance === "high" ? " ❗" : "";
         return [
-          `${read}${i + 1}. ${m.subject}${importance}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${read}${i + 1}. ${oneLine(m.subject)}${importance}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -270,10 +281,14 @@ server.tool(
         };
       }
 
+      // The name a download saves the file as, and only the MIME type: the sender picks both, and an agent may build a
+      // command from this list. Two files with one name get "-2", "-3" in the list, as in imap-mail: only the ID tells
+      // them apart, and a pick by name could take the wrong one. The download, by ID, keeps the mail's own name.
+      const names = distinctFileNames(attachments.map((a) => a.name));
       const lines = attachments.map((a, i) => {
         const sizeKb = (a.size / 1024).toFixed(1);
         const inline = a.isInline ? " (inline)" : "";
-        return `${i + 1}. ${a.name}${inline}\n   Type: ${a.contentType} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
+        return `${i + 1}. ${names[i]}${inline}\n   Type: ${mimeType(a.contentType)} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
       });
 
       return {
@@ -431,8 +446,8 @@ server.tool(
       const refused = results.filter((r) => !r.ok);
       const lines = [
         `Moved ${moved.length} of ${results.length} draft${results.length === 1 ? "" : "s"} to Deleted Items.`,
-        ...moved.map((r) => `- ${r.subject}\n  ID: ${r.id}`),
-        ...(refused.length ? ["Not deleted:", ...refused.map((r) => `- ${r.subject || "(unknown)"}: ${r.error}\n  ID: ${r.id}`)] : []),
+        ...moved.map((r) => `- ${oneLine(r.subject)}\n  ID: ${r.id}`),
+        ...(refused.length ? ["Not deleted:", ...refused.map((r) => `- ${oneLine(r.subject || "(unknown)")}: ${r.error}\n  ID: ${r.id}`)] : []),
       ];
       return {
         content: [{ type: "text" as const, text: lines.join("\n") }],

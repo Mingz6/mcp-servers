@@ -33,7 +33,7 @@ import {
   searchMail,
   sendMail,
 } from "./outlook-graph.js";
-import { saveAttachment, savedReply } from "./save-attachment.js";
+import { distinctFileNames, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
 import {
   createLoopFile,
   deleteLoopFile,
@@ -46,7 +46,7 @@ import {
   updateLoopFile,
 } from "./loop.js";
 import { resolveChatName, saveChats } from "./chat-map.js";
-import { capBody, capNewestLines } from "./text-cap.js";
+import { capBody, capNewestLines, oneLine } from "./text-cap.js";
 
 // Unified Microsoft Graph MCP server — merges teams-chat, outlook, and ms-loop
 // (CRNA identity only) into one process/token cache. See packages/msgraph-auth
@@ -606,9 +606,9 @@ server.tool(
         const attach = m.hasAttachments ? " 📎" : "";
         const importance = m.importance === "high" ? " ❗" : "";
         return [
-          `${read}${i + 1}. ${m.subject}${importance}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${read}${i + 1}. ${oneLine(m.subject)}${importance}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -657,9 +657,9 @@ server.tool(
       const lines = messages.map((m, i) => {
         const attach = m.hasAttachments ? " 📎" : "";
         return [
-          `${i + 1}. ${m.subject}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${i + 1}. ${oneLine(m.subject)}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -697,10 +697,10 @@ server.tool(
       const msg = await readMessage(messageId);
 
       const parts = [
-        `Subject: ${msg.subject}`,
-        `From: ${msg.from}`,
-        `To: ${msg.to.join(", ")}`,
-        msg.cc.length > 0 ? `CC: ${msg.cc.join(", ")}` : null,
+        `Subject: ${oneLine(msg.subject)}`,
+        `From: ${oneLine(msg.from)}`,
+        `To: ${oneLine(msg.to.join(", "))}`,
+        msg.cc.length > 0 ? `CC: ${oneLine(msg.cc.join(", "))}` : null,
         `Date: ${formatDate(msg.receivedAt)}`,
         `Importance: ${msg.importance}`,
         msg.hasAttachments ? "Attachments: Yes" : null,
@@ -785,9 +785,9 @@ server.tool(
         const attach = m.hasAttachments ? " 📎" : "";
         const importance = m.importance === "high" ? " ❗" : "";
         return [
-          `${read}${i + 1}. ${m.subject}${importance}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${read}${i + 1}. ${oneLine(m.subject)}${importance}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -822,10 +822,14 @@ server.tool(
         };
       }
 
+      // The name a download saves the file as, and only the MIME type: the sender picks both, and an agent may build a
+      // command from this list. Two files with one name get "-2", "-3" in the list, as in imap-mail: only the ID tells
+      // them apart, and a pick by name could take the wrong one. The download, by ID, keeps the mail's own name.
+      const names = distinctFileNames(attachments.map((a) => a.name));
       const lines = attachments.map((a, i) => {
         const sizeKb = (a.size / 1024).toFixed(1);
         const inline = a.isInline ? " (inline)" : "";
-        return `${i + 1}. ${a.name}${inline}\n   Type: ${a.contentType} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
+        return `${i + 1}. ${names[i]}${inline}\n   Type: ${mimeType(a.contentType)} | Size: ${sizeKb} KB\n   ID: ${a.id}`;
       });
 
       return {
