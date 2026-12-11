@@ -381,6 +381,43 @@ test("mail-thread looks up the attachments of the newest mails that have files o
   assert.deepEqual(byId.get("AAMkAGI2TG93AAA-_plainmail000000="), []);
 });
 
+test("mail-thread: a conversation filter Graph refuses falls back, last to the one mail alone; any other failure is the error", async () => {
+  const id = "AAMkAGI2TG93AAA-_firstofthree00=";
+  const one = {
+    id, conversationId: "c1", subject: "s", webLink: "", receivedDateTime: "2026-12-04T10:00:00Z",
+    from: { emailAddress: { name: "Avery", address: "avery@example.test" } }, body: { contentType: "text", content: "the first of three" },
+  };
+  /** The mail itself reads fine; `list` answers (or throws for) the n-th read of its conversation. */
+  const graph = (list: (n: number) => unknown) => {
+    let lists = 0;
+    return fakeGet((path) => {
+      if (path === "/me") return { id: ME, mail: "me@example.test" };
+      if (path === "/me/messages") return list(lists++);
+      return one;
+    });
+  };
+  const lists = (calls: { path: string }[]) => calls.filter((c) => c.path === "/me/messages").length;
+  const fail = (message: string) => () => { throw new Error(message); };
+
+  const refused = graph(fail('Graph API 400: {"error":{"code":"InefficientFilter"}}'));
+  assert.deepEqual((await readMailThread(id, refused.get)).messages.map((m) => m.text), ["the first of three"]);
+  assert.equal(lists(refused.calls), 2, "sorted, then unsorted");
+
+  const throttled = graph(fail('Graph API 429: {"error":{"code":"TooManyRequests"}}'));
+  await assert.rejects(readMailThread(id, throttled.get), /Graph API 429/);
+  assert.equal(lists(throttled.calls), 1, "the other way to ask is not tried on a throttled mailbox");
+
+  const refusedThenBusy = graph((n) => {
+    throw new Error(n === 0 ? "Graph API 400: InefficientFilter" : "Graph API 503: busy");
+  });
+  await assert.rejects(readMailThread(id, refusedThenBusy.get), /Graph API 503/);
+  assert.equal(lists(refusedThenBusy.calls), 2);
+
+  // The sign-in lapses after the mail is read: the panel must hear "sign in", not show one mail.
+  const signedOut = graph(fail("SIGN_IN_REQUIRED: no cached token"));
+  await assert.rejects(readMailThread(id, signedOut.get), /^Error: SIGN_IN_REQUIRED/);
+});
+
 /** A made-up Graph answer to a bytes GET; `pulls` counts the chunks the reader took. */
 function bytesAnswer(chunks: Buffer[], headers: Record<string, string> = {}, status = 200) {
   let pulls = 0;

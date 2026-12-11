@@ -95,6 +95,26 @@ test("mail-thread: a conversation far over a pipe's 64 KB reaches the reading si
   }
 });
 
+test("mail-thread: a conversation Graph fails to list is exit 1 with the reason, not the one mail as the whole conversation", async () => {
+  const graph = await fakeGraph((path, res) => {
+    if (path === "/v1.0/me") return json(res, { mail: "me@example.test" });
+    if (path === `/v1.0/me/messages/${encodeURIComponent(MAIL_ID)}`) {
+      return json(res, { id: MAIL_ID, conversationId: "conv-1", subject: "Sample Co 测试", from, receivedDateTime: at(0), body: { contentType: "text", content: body(0) }, hasAttachments: false, isDraft: false, webLink: "" });
+    }
+    json(res, { error: { code: "InternalServerError" } }, 500);
+  });
+  try {
+    const run = await cli(["mail-thread", "--message-id", MAIL_ID], { OUTLOOK_HQ_GRAPH_BASE: graph.base });
+    assert.equal(run.code, 1, run.stdout + run.stderr);
+    const answer = JSON.parse(run.stdout);
+    assert.equal(answer.ok, false);
+    assert.match(answer.error, /^Graph API 500/);
+    assert.equal(answer.messages, undefined, "no part of the conversation is handed over as if it were all of it");
+  } finally {
+    await graph.close();
+  }
+});
+
 test("a Graph that never answers is given up within the limit: exit 1 with the reason, no wait of 20 s", async () => {
   const graph = await fakeGraph(() => {
     // Never answers.

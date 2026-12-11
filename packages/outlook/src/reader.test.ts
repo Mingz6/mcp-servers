@@ -180,6 +180,43 @@ test("a conversation filter Graph refuses falls back, and last the one mail alon
   assert.equal(calls.filter((c) => c.url.pathname === "/v1.0/me/messages").length, 2);
 });
 
+test("a conversation read that fails any other way is the error, never the one mail as the whole conversation", async () => {
+  const one = mail("m1", "c", "2026-12-04T10:00:00Z", { body: { contentType: "text", content: "the first of three" } });
+  /** The mail itself reads fine; `list` answers the n-th read of its conversation. */
+  const graph = (list: (n: number) => { status?: number; body: unknown }) => {
+    let lists = 0;
+    return fakeGraph((u) => {
+      if (u.pathname === "/v1.0/me") return { body: { mail: "me@example.test" } };
+      if (u.pathname === "/v1.0/me/messages/m1") return { body: one };
+      return list(lists++);
+    });
+  };
+  const lists = (calls: Call[]) => calls.filter((c) => c.url.pathname === "/v1.0/me/messages").length;
+  const read = (fetch: Fetch, token = async () => "tok") => createReader({ fetch, token, retryMs: 1 }).readMailThread("m1");
+
+  const throttled = graph(() => ({ status: 429, body: { error: { code: "TooManyRequests" } } }));
+  await assert.rejects(read(throttled.fetch), /Graph API 429/);
+  assert.equal(lists(throttled.calls), 2, "the one retry; the other way to ask is not tried on a throttled mailbox");
+
+  const failed = graph(() => ({ status: 500, body: { error: { code: "InternalServerError" } } }));
+  await assert.rejects(read(failed.fetch), /Graph API 500/);
+  assert.equal(lists(failed.calls), 1);
+
+  const refusedThenBusy = graph((n) => (n === 0 ? { status: 400, body: { error: { code: "InefficientFilter" } } } : { status: 503, body: "busy" }));
+  await assert.rejects(read(refusedThenBusy.fetch), /Graph API 503/);
+  assert.equal(lists(refusedThenBusy.calls), 3, "refused, then the unsorted way: busy, and busy again on its retry");
+
+  // The sign-in lapses after the mail is read: the panel must hear "sign in", not show one mail.
+  let tokens = 0;
+  const signedOut = graph(() => ({ body: { value: [] } }));
+  const lapsing = async () => {
+    if (tokens++ >= 2) throw new Error("SIGN_IN_REQUIRED: no cached token");
+    return "tok";
+  };
+  await assert.rejects(read(signedOut.fetch, lapsing), /^Error: SIGN_IN_REQUIRED/);
+  assert.equal(lists(signedOut.calls), 0);
+});
+
 test("a lapsed sign-in comes out as SIGN_IN_REQUIRED before any request", async () => {
   const { fetch, calls } = fakeGraph(() => ({ body: {} }));
   const reader = createReader({ fetch, token: async () => { throw new Error("SIGN_IN_REQUIRED: no cached token"); }, retryMs: 1 });
