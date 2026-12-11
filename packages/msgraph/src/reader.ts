@@ -25,6 +25,8 @@ const NO_TEXT = "[没有正文]";
 const RETRY_MS = 3000;
 // cli.ts gives a read 20 s in all; a longer wait would be cut off there with no answer at all.
 const MAX_RETRY_WAIT_MS = 10_000;
+// Graph's answer to a filter or a sort it will not run (InefficientFilter): the one failure with another way to ask.
+const REFUSED_QUERY = /^Graph API 400\b/;
 
 /**
  * Graph answers "too many requests" (429) or "busy" (503, 504) now and then, more so when the Mini's scanner and a
@@ -470,7 +472,8 @@ async function attachmentsOf(thread: any[], get: Get): Promise<Map<string, Reade
 
 /**
  * The conversation one mail belongs to, oldest first, his own replies included, with the attachments of its newest
- * mails. When Graph refuses the conversation filter, the one mail alone, whole.
+ * mails. When Graph refuses the conversation filter, the one mail alone, whole. A conversation read that fails any
+ * other way is the error.
  */
 export async function readMailThread(messageId: string, get: Get = graphFetch): Promise<{ subject: string; link: string; messages: ReaderMessage[] }> {
   const text = { Prefer: 'outlook.body-content-type="text"' };
@@ -495,8 +498,9 @@ export async function readMailThread(messageId: string, get: Get = graphFetch): 
         const data = await get("/me/messages", { ...query, $select: select, $top: String(MAIL_THREAD_TOP) }, text);
         if ((data.value || []).length) thread = data.value;
         break;
-      } catch {
-        // Try the next way.
+      } catch (err) {
+        // A throttled, failed or signed-out read is the error: the one mail alone would pass for the whole conversation.
+        if (!REFUSED_QUERY.test(String((err as Error)?.message))) throw err;
       }
     }
   }

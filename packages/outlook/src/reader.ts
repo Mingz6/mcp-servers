@@ -18,6 +18,8 @@ const FILES_MAX = 20;
 // Attachment names cost one Graph call per mail: the newest few mails that have files get them, the rest a line.
 const FILE_LOOKUPS = 8;
 const RETRY_MS = 3000;
+// Graph's answer to a filter or a sort it will not run (InefficientFilter): the one failure with another way to ask.
+const REFUSED_QUERY = /^Graph API 400\b/;
 const NO_TEXT = "[没有正文]";
 const IN_OUTLOOK = "附件在 Outlook 里看";
 
@@ -346,7 +348,7 @@ export function createReader(deps: ReaderDeps) {
 
   /**
    * The conversation one mail belongs to, oldest first, his own replies included, each mail's file names. When Graph
-   * refuses the conversation filter, the one mail alone, whole.
+   * refuses the conversation filter, the one mail alone, whole. A conversation read that fails any other way is the error.
    */
   async function readMailThread(messageId: string): Promise<{ subject: string; link: string; messages: ReaderMessage[] }> {
     const text = { Prefer: 'outlook.body-content-type="text"' };
@@ -371,8 +373,9 @@ export function createReader(deps: ReaderDeps) {
           const data = await graphGet("/me/messages", { ...query, $select: select, $top: String(MAIL_THREAD_TOP) }, text);
           if ((data.value || []).length) thread = data.value;
           break;
-        } catch {
-          // Try the next way.
+        } catch (err) {
+          // A throttled, failed or signed-out read is the error: the one mail alone would pass for the whole conversation.
+          if (!REFUSED_QUERY.test(String((err as Error)?.message))) throw err;
         }
       }
     }
