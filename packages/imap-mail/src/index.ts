@@ -10,7 +10,7 @@ import {
     readMessage,
     searchMail,
 } from "./imap-client.js";
-import { fileName, mimeType, saveAttachment, savedReply } from "./save-attachment.js";
+import { mimeType, saveAttachment, savedReply } from "./save-attachment.js";
 
 const server = new McpServer({
   name: "imap-mail",
@@ -166,10 +166,10 @@ server.tool(
         return { content: [{ type: "text" as const, text: "No attachments on this email." }] };
       }
 
-      // The name a download saves the file as, and only the MIME type: the sender picks both, and an agent may build a
-      // command from this list.
+      // The name a download saves the file as (two files never share one), and only the MIME type: the sender picks
+      // both, and an agent may build a command from this list.
       const lines = attachments.map(
-        (a) => `${a.index}. ${fileName(a.filename)}\n   Type: ${mimeType(a.contentType)} | Size: ${(a.size / 1024).toFixed(1)} KB`
+        (a) => `${a.index}. ${a.filename}\n   Type: ${mimeType(a.contentType)} | Size: ${(a.size / 1024).toFixed(1)} KB`
       );
 
       return {
