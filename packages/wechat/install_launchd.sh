@@ -7,7 +7,9 @@
 #   ./install_launchd.sh --uninstall     boot out and remove all three agents and the launcher app
 # Env: PYTHON (default /usr/bin/python3, stdlib only), HOUR_1 / HOUR_2 (auto-read hours, default 10 and 20),
 #      WECHAT_CONTAINER (--container: the instance to read when the host runs more than one; a reinstall
-#      keeps the one already in the plist, WECHAT_CONTAINER= clears it).
+#      keeps the one already in the plist, WECHAT_CONTAINER= clears it),
+#      WECHAT_PROBE (--container: comma-separated instances to probe for a logout after each snapshot, each
+#      into ~/.wechat-export/ocr/probe-NAME.log; kept and cleared the same way).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -48,13 +50,21 @@ if [[ "${1:-}" == "--container" ]]; then
     INSTANCE="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:WECHAT_CONTAINER' "$OUT" 2>/dev/null || true)"
   fi
   [[ -z "$INSTANCE" || "$INSTANCE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "ERROR: bad container name: $INSTANCE" >&2; exit 1; }
+  PROBE=""
+  if [[ -n "${WECHAT_PROBE+set}" ]]; then
+    PROBE="$WECHAT_PROBE"
+  elif [[ -f "$OUT" ]]; then
+    PROBE="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:WECHAT_PROBE' "$OUT" 2>/dev/null || true)"
+  fi
+  [[ -z "$PROBE" || "$PROBE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*(,[A-Za-z0-9][A-Za-z0-9_.-]*)*$ ]] || { echo "ERROR: bad container list in WECHAT_PROBE: $PROBE" >&2; exit 1; }
   launchctl bootout "gui/$UID_/$CONTAINER" 2>/dev/null || true
   sed -e "s|{{PYTHON}}|$PY|g" -e "s|{{SCRIPT}}|$HERE/container_snapshot.py|g" -e "s|{{LOG}}|$LOG|g" \
-      -e "s|{{INSTANCE}}|$INSTANCE|g" \
+      -e "s|{{INSTANCE}}|$INSTANCE|g" -e "s|{{PROBE}}|$PROBE|g" \
       "$HERE/launchd/$CONTAINER.plist.template" > "$OUT"
   plutil -lint "$OUT" >/dev/null
   launchctl bootstrap "gui/$UID_" "$OUT"
   echo "Installed $CONTAINER, reading ${INSTANCE:-the only running WeChat container}. Log: $LOG"
+  [[ -n "$PROBE" ]] && echo "Probing for a logout after each snapshot: $PROBE (logs: $DATA/probe-NAME.log)"
   echo "Test: launchctl kickstart -k gui/$UID_/$CONTAINER; tail -3 $LOG"
   exit 0
 fi

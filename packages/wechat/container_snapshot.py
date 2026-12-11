@@ -5,9 +5,11 @@
     python3 container_snapshot.py read --chats "A,B"     # open these chats in the container and read back --days
     python3 container_snapshot.py read                   # the same for the chats in ~/.wechat-export/ocr/allowlist.txt
     python3 container_snapshot.py read --top N           # the top N chats of the list (by hand only, never on a schedule)
+    python3 container_snapshot.py probe --instance NAME  # logged in, login window or no window? one line to its own log
     options: --instance NAME (default $WECHAT_CONTAINER, else the one running wechat-on-cloud container),
              --days N, --print (also print what was read), --keep-image, --from-png FILE (snapshot: OCR a saved
-             window PNG instead of capturing)
+             window PNG instead of capturing), --probe A,B (snapshot: then probe these containers, default
+             $WECHAT_PROBE), --log FILE (probe: default ~/.wechat-export/ocr/probe-NAME.log)
 
 The screenshot is `docker exec <instance> xwd -root`, decoded here (stdlib only) into a PNG of the WeChat window
 and read by the same wxvision helper as the Mac path. The Linux client lays its window out differently and shows
@@ -20,6 +22,12 @@ read on the phone, exactly like the Mac path.
 
 Same log contract as wechat_scheduled.py: one line per run, `ok:` or `skip:` exit 0, `error:` exit 1, never chat
 names or message text.
+
+A probe only tells whether WeChat in another container is still logged in, for an account whose chats are not
+captured: one screenshot, OCR of the chat list's search box (the main window) or of a small window (the login
+window), never of the chats. It keeps nothing: no store, no image, no OCR text, only one state line appended to
+probe-NAME.log, in the same `ok:` / `skip:` / `error:` form, so worker-center's wechat-login-watch can read it like
+launchd.log (a line with "logged out" in it is a logout).
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -69,6 +78,13 @@ _WEEKDAY = dict(zip("一二三四五六日天", ["Monday", "Tuesday", "Wednesday
 _ZH_STAMP = re.compile(r"^(?:(今天)|(昨天)|星期([一二三四五六日天])|(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日)\s*(\d{1,2}[:：]\d{2})$")
 _ZH_DAY = re.compile(r"^(?:(?:\d{4})年)?(\d{1,2})月(\d{1,2})日$")
 _ZH_UNREAD = re.compile(r"^\[(\d{1,3})条\]")
+
+# Probe. Windows under PROBE_MIN px on a side are WeChat's helper windows (one is 1x1), not something it shows a person.
+PROBE_MIN = 100
+SEARCH_WORDS = ("搜索", "search")  # the box above the chat list: only the logged-in main window has it
+LOGIN_WORDS = ("登录", "扫码", "切换账号", "仅传输文件", "进入微信", "log in", "switch account")
+PROBE_SMALL_MAX = 3  # small windows read per probe, largest first
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")  # a docker container name; it also names the probe's log file
 
 
 class Skip(Exception):
@@ -252,10 +268,14 @@ def parse_windows(out: str) -> list[dict]:
     return wins
 
 
+def list_windows(box: Box) -> list[dict]:
+    """Geometry of every visible WeChat window on the container's display (root coordinates)."""
+    return parse_windows(box.exec(["sh", "-c", "for id in $(xdotool search --onlyvisible --class wechat 2>/dev/null); do "
+                                   "xdotool getwindowgeometry --shell $id | tr '\\n' ' '; echo; done"]))
+
+
 def find_window(box: Box) -> dict:
-    out = box.exec(["sh", "-c", "for id in $(xdotool search --onlyvisible --class wechat 2>/dev/null); do "
-                    "xdotool getwindowgeometry --shell $id | tr '\\n' ' '; echo; done"])
-    wins = parse_windows(out)
+    wins = list_windows(box)
     if not wins:
         raise Skip("No WeChat window in the container (WeChat not started, or closed to the tray)")
     win = max(wins, key=lambda g: g["w"] * g["h"])
@@ -323,6 +343,88 @@ def snapshot(box: Box, chat_only: bool = False, keep_image: bool = False) -> dic
         png = Path(tmp) / "wechat.png"
         png.write_bytes(xwd_to_png(data, (win["x"], win["y"], win["w"], win["h"])))
         return snapshot_png(png, win["w"], win["h"], chat_only, keep_image)
+
+
+# --- probe: is WeChat in a container logged in? ---------------------------------------------------------
+
+
+def _says(texts: list[str], words: tuple[str, ...]) -> bool:
+    return any(word in t.lower() for t in texts for word in words)
+
+
+def probe_state(wins: list[dict], read: Callable[[dict], list[str]]) -> tuple[str, str]:
+    """(state, log line) from the window geometry and OCR of chosen regions. read(region) returns the text lines OCR
+    finds in a region {x, y, w, h} of one screenshot; it is only ever asked for a small window (where the login
+    window sits) or the search box band above the chat list, never for the chat list or the open chat.
+
+    States: "logged_in", "login_window", "no_window", "unknown". A login window wins over a main window behind it
+    (a kicked session can leave both); a small window with no login text read still counts as the login window,
+    as find_window() has decided by size since 2026-11-06, so an OCR miss can't hide a logout."""
+    wins = [g for g in wins if g["w"] >= PROBE_MIN and g["h"] >= PROBE_MIN]
+    if not wins:
+        return "no_window", "skip: no WeChat window in the container (WeChat not started, or closed to the tray)"
+    main = [g for g in wins if g["w"] >= MIN_W and g["h"] >= MIN_H]
+    small = sorted((g for g in wins if g not in main), key=lambda g: g["w"] * g["h"], reverse=True)
+    for g in small[:PROBE_SMALL_MAX]:
+        if _says(read(g), LOGIN_WORDS):
+            return "login_window", "skip: WeChat is logged out, its login window is showing"
+    if main:
+        g = max(main, key=lambda g: g["w"] * g["h"])
+        band = {"x": g["x"] + L_LIST, "y": g["y"] + L_TITLE_TOP, "w": L_PANE - L_LIST, "h": L_BODY_TOP - L_TITLE_TOP}
+        if _says(read(band), SEARCH_WORDS):
+            return "logged_in", "ok: logged in, the chat list's search box is showing"
+        return "unknown", ("skip: can't tell whether WeChat is logged in: its main window shows no search box "
+                           "(loading, or something over it)")
+    return "login_window", "skip: WeChat is logged out, only a small window is showing (no login text read)"
+
+
+def probe(box: Box) -> tuple[str, str]:
+    """probe_state() on one `xwd -root` of the container, taken only when there is a window to look at. The regions
+    are cut from that one frame into a temporary PNG and OCR'd in memory; nothing is written anywhere else."""
+    wins = list_windows(box)
+    frame: list[bytes] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        png = Path(tmp) / "region.png"
+
+        def read(g: dict) -> list[str]:
+            if not frame:
+                frame.append(box.exec(["xwd", "-root", "-silent"], binary=True))
+            png.write_bytes(xwd_to_png(frame[0], (g["x"], g["y"], g["w"], g["h"])))
+            return [b.get("text", "") for b in _ocr(w._helper(), png, "--scale", SCALE)["lines"]]
+
+        return probe_state(wins, read)
+
+
+def probe_log(name: str) -> Path:
+    return w.DATA_DIR / f"probe-{name}.log"
+
+
+def run_probe(name: str, log_file: Path, docker: str | None = None) -> str:
+    """Probe one container and append one line to log_file. Never raises: whatever goes wrong is that line."""
+    try:
+        box = find_instance(docker or find_docker(), name)
+        line = probe(box)[1]
+    except Skip as e:
+        line = f"skip: {e}"
+    except w.OcrError as e:
+        line = f"error: {e}"
+    except Exception as e:
+        line = f"error: {type(e).__name__}: {e}"
+    line = f"{datetime.now().isoformat(timespec='seconds')} {' '.join(line.split())}"  # docker's stderr can span lines
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_file, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    return line
+
+
+def container_names(text: str) -> list[str]:
+    """argparse type for --probe and $WECHAT_PROBE: comma-separated container names, checked, since each one names a
+    log file."""
+    names = [n.strip() for n in text.split(",") if n.strip()]
+    bad = [n for n in names if not NAME.match(n)]
+    if bad:
+        raise argparse.ArgumentTypeError(f"not a container name: {bad[0]!r}")
+    return names
 
 
 def png_size(png: Path) -> tuple[int, int]:
@@ -401,7 +503,7 @@ def read_chats(box: Box, names: list[str], top: int, days: int) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("mode", choices=["snapshot", "read"])
+    ap.add_argument("mode", choices=["snapshot", "read", "probe"])
     ap.add_argument("--instance", default=os.environ.get("WECHAT_CONTAINER", ""))
     ap.add_argument("--chats", default="", help="read: comma-separated chat names (default: the allowlist)")
     ap.add_argument("--top", type=int, default=0, help="read: the top N chats instead; by hand only")
@@ -409,7 +511,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--print", dest="show", action="store_true", help="also print what was read")
     ap.add_argument("--keep-image", action="store_true", help="snapshot: keep the window PNG as last.png")
     ap.add_argument("--from-png", type=Path, help="snapshot: OCR this saved window PNG instead of capturing")
+    ap.add_argument("--probe", type=container_names, default=os.environ.get("WECHAT_PROBE", ""),
+                    help="snapshot: then probe these containers (comma-separated), each into its own log")
+    ap.add_argument("--log", type=Path, help="probe: append the line here (default ~/.wechat-export/ocr/probe-NAME.log)")
     args = ap.parse_args(argv)
+    if args.mode == "probe" and not NAME.match(args.instance):
+        ap.error("probe needs --instance NAME (or $WECHAT_CONTAINER), a container name")
 
     w.DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(sched.LOCK, "w") as lock:
@@ -418,45 +525,60 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             sched.log("skip: the previous run is still going")
             return 0
-        try:
-            if args.mode == "snapshot":
-                if args.from_png:
-                    snap = snapshot_png(args.from_png, *png_size(args.from_png), keep_image=args.keep_image)
-                else:
-                    snap = snapshot(find_instance(find_docker(), args.instance), keep_image=args.keep_image)
-                res = w.save(snap)
-                sched.log(f"ok: container snapshot, {len(snap['chat_list'])} chat rows, {len(res['new'])} new or changed")
-                if args.show:
-                    print(w.render(snap))
-                return 0
-            names = [n.strip() for n in args.chats.split(",") if n.strip()]
-            if not names and not args.top:
-                names = sched.read_allowlist()
-                if not names:
-                    sched.log(f"skip: allowlist is empty ({sched.ALLOWLIST})")
-                    return 0
-            res = read_chats(find_instance(find_docker(), args.instance), names, args.top or len(names), args.days)
-            if res["chats"]:
-                sched.log(f"ok: container read, {len(res['chats'])} chats, "
-                          f"{sum(len(c['messages']) for c in res['chats'])} messages"
-                          + (f", stopped: {res['stopped']}" if res["stopped"] else ""))
+        if args.mode == "probe":
+            line = run_probe(args.instance, args.log or probe_log(args.instance))
+            print(line, flush=True)
+            return 1 if line.split(" ", 1)[1].startswith("error:") else 0
+        code = capture(args)
+        if args.mode == "snapshot":
+            # After the capture, whatever it logged: each probe writes its own log and nothing to stdout, which is
+            # launchd.log, the capture's one line per run.
+            for name in args.probe:
+                run_probe(name, probe_log(name))
+        return code
+
+
+def capture(args: argparse.Namespace) -> int:
+    """The snapshot or read run: one line to stdout, the exit code."""
+    try:
+        if args.mode == "snapshot":
+            if args.from_png:
+                snap = snapshot_png(args.from_png, *png_size(args.from_png), keep_image=args.keep_image)
             else:
-                sched.log(f"skip: container read found nothing to read ({res['stopped'] or 'no reason given'})")
+                snap = snapshot(find_instance(find_docker(), args.instance), keep_image=args.keep_image)
+            res = w.save(snap)
+            sched.log(f"ok: container snapshot, {len(snap['chat_list'])} chat rows, {len(res['new'])} new or changed")
             if args.show:
-                print(w.render_auto(res, args.days))
+                print(w.render(snap))
             return 0
-        except Skip as e:
-            sched.log(f"skip: {e}")
-            return 0
-        except w.OcrError as e:
-            if "almost no text" in str(e):
-                sched.log(f"skip: {str(e).split(':')[0]}")
+        names = [n.strip() for n in args.chats.split(",") if n.strip()]
+        if not names and not args.top:
+            names = sched.read_allowlist()
+            if not names:
+                sched.log(f"skip: allowlist is empty ({sched.ALLOWLIST})")
                 return 0
-            sched.log(f"error: {e}")
-            return 1
-        except Exception as e:  # launchd gets one readable line, not a traceback
-            sched.log(f"error: {type(e).__name__}: {e}")
-            return 1
+        res = read_chats(find_instance(find_docker(), args.instance), names, args.top or len(names), args.days)
+        if res["chats"]:
+            sched.log(f"ok: container read, {len(res['chats'])} chats, "
+                      f"{sum(len(c['messages']) for c in res['chats'])} messages"
+                      + (f", stopped: {res['stopped']}" if res["stopped"] else ""))
+        else:
+            sched.log(f"skip: container read found nothing to read ({res['stopped'] or 'no reason given'})")
+        if args.show:
+            print(w.render_auto(res, args.days))
+        return 0
+    except Skip as e:
+        sched.log(f"skip: {e}")
+        return 0
+    except w.OcrError as e:
+        if "almost no text" in str(e):
+            sched.log(f"skip: {str(e).split(':')[0]}")
+            return 0
+        sched.log(f"error: {e}")
+        return 1
+    except Exception as e:  # launchd gets one readable line, not a traceback
+        sched.log(f"error: {type(e).__name__}: {e}")
+        return 1
 
 
 if __name__ == "__main__":
