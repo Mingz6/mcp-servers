@@ -189,13 +189,24 @@ export async function readChatMessages(
   return (await readChat(chatId, top)).messages;
 }
 
-/** "2026-12-01" is local midnight; anything else goes to Date as an ISO date-time. */
+// A date, or a date and a time with optional seconds, fraction and zone (Z or an offset); a space may stand for the T.
+const SINCE_FORM = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}:?\d{2})?)?$/i;
+
+/**
+ * "2026-12-01" is local midnight, and a date-time with no zone is local too. Only these ISO forms are taken: left to
+ * itself Date reads "Dec 1" as 2001 and "week 49" as 2049, and the read then gives every message, or none, without a word.
+ */
 export function parseSince(value: string): Date {
-  const trimmed = value.trim();
-  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T00:00:00` : trimmed);
-  if (Number.isNaN(date.getTime())) {
-    throw new Error(`since must be an ISO date (2026-12-01) or date-time (2026-12-01T09:00:00-07:00), got "${value}"`);
-  }
+  const refused = () =>
+    new Error(`since must be an ISO date (2026-12-01) or date-time (2026-12-01T09:00:00-07:00), got "${value}"`);
+  const form = SINCE_FORM.exec(value.trim());
+  if (!form) throw refused();
+  const [, year, month, day, time = "00:00", zone = ""] = form;
+  const offset = zone.toUpperCase().replace(/^([+-]\d{2})(\d{2})$/, "$1:$2");
+  const date = new Date(`${year}-${month}-${day}T${time}${offset}`);
+  // Date takes 30 February and gives 2 March: the day written must be a day that month has.
+  const lastDay = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+  if (Number.isNaN(date.getTime()) || Number(day) > lastDay) throw refused();
   return date;
 }
 
