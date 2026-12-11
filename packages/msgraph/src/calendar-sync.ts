@@ -29,6 +29,9 @@ const CALENDAR = "CRNA";
 // The phone has no other copy, so keep a quarter of history and four months ahead.
 const DAYS_BACK = 90;
 const DAYS_AHEAD = 120;
+// An iCloud write takes about 0.8 s (first fill 12-11: 279 events with alerts in 231 s), and
+// osascript is killed at 250 s. 200 writes fit; a bigger fill or rewrite finishes next hour.
+const MAX_WRITES = 200;
 const DAY_MS = 86_400_000;
 const TAG = /\[crna:[0-9a-f]{16}:[0-9a-f]{10}\]/g;
 
@@ -81,6 +84,18 @@ export function plan(remote: CalendarSlot[], localNotes: string): Plan {
   const remove = [...have].filter(([tag, n]) => !wanted.has(tag) || n > 1).map(([tag]) => tag);
   const create = [...wanted].filter(([tag]) => have.get(tag) !== 1).map(([, slot]) => slot);
   return { create, remove, unchanged: wanted.size - create.length };
+}
+
+// At most `max` writes in one run: removals first (as before), then the meetings from now on,
+// soonest first, then the past ones, newest first. `left` is what waits for the next run.
+export function limit(p: Plan, max: number, now: Date): Plan & { left: number } {
+  const nowUtc = now.toISOString().slice(0, 19);
+  const byStart = (a: CalendarSlot, b: CalendarSlot) => a.start.localeCompare(b.start);
+  const ahead = p.create.filter((s) => s.start.slice(0, 19) >= nowUtc).sort(byStart);
+  const past = p.create.filter((s) => s.start.slice(0, 19) < nowUtc).sort((a, b) => byStart(b, a));
+  const remove = p.remove.slice(0, max);
+  const create = [...ahead, ...past].slice(0, max - remove.length);
+  return { create, remove, unchanged: p.unchanged, left: p.remove.length + p.create.length - remove.length - create.length };
 }
 
 export function asText(s: string, max = 400): string {
@@ -218,7 +233,7 @@ async function main(): Promise<void> {
   }
   const p = plan(remote, read);
   if (!remote.length && p.remove.length) {
-    // 68 days without one meeting is a Graph hiccup, not an empty calendar: keep the copies.
+    // Seven months without one meeting is a Graph hiccup, not an empty calendar: keep the copies.
     log(`Graph returned no events; kept ${p.remove.length} local copies`);
     return;
   }
@@ -232,8 +247,10 @@ async function main(): Promise<void> {
     log(`=${p.unchanged} (${remote.length} in Graph)`);
     return;
   }
-  await osascript(applyScript(p));
-  log(`+${p.create.length} -${p.remove.length} =${p.unchanged} (${remote.length} in Graph)`);
+  const now = limit(p, MAX_WRITES, new Date());
+  await osascript(applyScript(now));
+  const left = now.left ? `, ${now.left} left for the next run` : "";
+  log(`+${now.create.length} -${now.remove.length} =${now.unchanged} (${remote.length} in Graph)${left}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

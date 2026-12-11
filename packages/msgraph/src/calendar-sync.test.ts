@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyScript, asText, createLines, eventProps, notesFor, plan, tagFor } from "./calendar-sync.js";
+import { applyScript, asText, createLines, eventProps, limit, notesFor, plan, tagFor } from "./calendar-sync.js";
 import { agendaText, type CalendarSlot } from "./teams-graph.js";
 
 const slot = (over: Partial<CalendarSlot> = {}): CalendarSlot => ({
@@ -42,6 +42,21 @@ test("a changed reminder, organizer, answer or agenda rewrites the copy", () => 
   for (const change of [{ reminder: 5 }, { reminder: null }, { organizer: "Sam" }, { response: "notResponded" }, { preview: "new" }]) {
     assert.notEqual(tagFor(slot(change)), tagFor(slot()), JSON.stringify(change));
   }
+});
+
+test("a run writes at most max: removals first, then upcoming soonest first, then the past newest first", () => {
+  const at = (id: string, day: number) => slot({ id, start: `2026-12-${String(day).padStart(2, "0")}T16:00:00.0000000` });
+  const now = new Date("2026-12-11T12:00:00Z");
+  const p = { create: [at("old", 1), at("far", 30), at("soon", 12), at("recent", 10)], remove: ["[a]", "[b]"], unchanged: 7 };
+  const all = limit(p, 200, now);
+  assert.deepEqual(all.create.map((s) => s.id), ["soon", "far", "recent", "old"]);
+  assert.deepEqual([all.remove.length, all.left, all.unchanged], [2, 0, 7]);
+  const some = limit(p, 3, now);
+  assert.deepEqual(some.remove, ["[a]", "[b]"]);
+  assert.deepEqual(some.create.map((s) => s.id), ["soon"]);
+  assert.equal(some.left, 3);
+  const removalsOnly = limit({ ...p, remove: ["[a]", "[b]", "[c]", "[d]"] }, 3, now);
+  assert.deepEqual([removalsOnly.remove.length, removalsOnly.create.length, removalsOnly.left], [3, 0, 5]);
 });
 
 test("notes keep their line breaks and end with the tag", () => {
