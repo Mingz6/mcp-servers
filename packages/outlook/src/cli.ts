@@ -10,7 +10,10 @@
 // read, take no stdin, and reach Graph only through reader.ts's GET-only fetch:
 //
 //   cli.js threads [--mails N]          the inbox, one row per conversation (the newest 40, from N mails, 80 usual)
-//   cli.js mail-thread --message-id ID  the conversation one mail belongs to, oldest first, with file names
+//   cli.js mail-thread --message-id ID [--before T]
+//                                       the conversation one mail belongs to (its newest 25 mails), oldest first, with
+//                                       file names; with --before (a mail's time) the 25 just older. `more`: older
+//                                       mails may be left
 //   cli.js search-mail --q Q [--top N]  Outlook's own search for Q (2 to 80 characters), previews only
 //   cli.js media --message M --attachment A --ref R --out FILE
 //                                       only when M is R or in R's conversation (R: the mail the thread was opened from;
@@ -18,6 +21,10 @@
 //                                       one image attached to a mail (inline ones too), written to FILE (a new file,
 //                                       only he can read it) when its first bytes say PNG, JPEG, GIF or WebP and it is
 //                                       at most 15 MB; prints {mime, bytes}
+//
+// The panel's one write (src/mark-read.ts), through its own fetch that lets a GET and one PATCH through, no other:
+//
+//   cli.js mark-read --message-id ID    the unread mails of that mail's conversation, marked read; prints {marked}
 //
 // Exit 3 with "signIn": true when the sign-in has lapsed (cli.sh login signs in again), 1 for any other failure.
 //
@@ -83,6 +90,22 @@ async function main(): Promise<void> {
   const { cmd, opts, flags } = parse(process.argv.slice(2));
   const need = (key: string) => opts[key]?.[0] ?? out({ ok: false, error: `--${key} is required` }, 1);
 
+  if (cmd === "mark-read") {
+    const limit = readLimit();
+    setTimeout(() => out({ ok: false, error: `no answer from Graph in ${limit / 1000} s` }, 1), limit).unref();
+    const local = process.env.OUTLOOK_HQ_GRAPH_BASE ?? "";
+    if (local && !LOCAL_GRAPH.test(local)) out({ ok: false, error: "OUTLOOK_HQ_GRAPH_BASE must be http://127.0.0.1:PORT" }, 1);
+    const { createMarker, MAIL_ID } = await import("./mark-read.js");
+    // The id is checked before the sign-in is looked at, so a bad one never costs a token.
+    const message = MAIL_ID.test(need("message-id")) ? need("message-id") : out({ ok: false, error: "bad --message-id" }, 1);
+    // The fake Graph gets the same checked calls (mark-read.ts checks each before this sees it), at its own address.
+    const toLocal: Fetch = (url, init) => globalThis.fetch(local + url.slice(GRAPH_ORIGIN.length), init);
+    const marker = local
+      ? createMarker({ fetch: toLocal, token: async () => "local-stand-in" })
+      : createMarker({ fetch: globalThis.fetch, token: (await import("./auth.js")).getAccessToken });
+    out({ ok: true, marked: await marker.markMailRead(message) }, 0);
+  }
+
   if (cmd === "threads" || cmd === "mail-thread" || cmd === "search-mail" || cmd === "media") {
     // The panel asks again in a minute or two, so a read that hangs is given up here, not left waiting on Graph.
     const limit = readLimit();
@@ -125,7 +148,7 @@ async function main(): Promise<void> {
     const read =
       cmd === "threads" ? await reader.listThreads(Math.min(n, 100))
       : cmd === "search-mail" ? await reader.searchMail(q, Math.min(top, 50))
-      : await reader.readMailThread(need("message-id"));
+      : await reader.readMailThread(need("message-id"), opts.before?.[0] ?? "");
     // A conversation can be over 64 KB: emit exits only once the whole line is in the pipe.
     emit({ ok: true, ...read });
     return;
@@ -151,7 +174,7 @@ async function main(): Promise<void> {
     case "whoami":
       out({ ok: true, ...(await graph.whoAmI()) }, 0);
     default:
-      out({ ok: false, error: `unknown command '${cmd}' (mail | reply | whoami | threads | mail-thread | search-mail | media)` }, 1);
+      out({ ok: false, error: `unknown command '${cmd}' (mail | reply | whoami | threads | mail-thread | search-mail | media | mark-read)` }, 1);
   }
 }
 

@@ -1,6 +1,6 @@
 // Read-only shapes for a message list outside Teams and Outlook (brain scripts/hq-messages.py runs
 // `cli.js threads | chat | mail-thread | search-chats | search-mail | media` for the Ming HQ panel). Nothing here
-// writes: no mark-read, no send, no draft. What leaves this file is plain text cut to a size and attachment names;
+// writes: no mark-read, no send, no draft (the panel's one write, marking a conversation read, is mark-read.ts). What leaves this file is plain text cut to a size and attachment names;
 // HTML never does, and an image's bytes only through `media`, one image the panel asked for, checked first.
 //
 // The token these commands use can also send mail and post to chats, so the limit is in the code: cli.ts puts every
@@ -284,6 +284,24 @@ export async function readChat(chatId: string, top = 40): Promise<ReaderMessage[
   return (data.value || []).map((msg: any) => toReaderMessage(msg, me.id)).filter(Boolean).reverse();
 }
 
+/**
+ * One page of a chat, oldest first: the newest `top`, or with `before` (a message's time) the `top` just older than
+ * it. `more`: the page came back full, so older messages may be left (a full last page costs one empty read).
+ */
+export async function readChatPage(chatId: string, top = 40, before = "", get: Get = graphFetch): Promise<{ messages: ReaderMessage[]; more: boolean }> {
+  const until = before ? (AT.test(before) ? Date.parse(before) : NaN) : 0;
+  if (!Number.isFinite(until)) throw new Error("bad --before");
+  const size = Math.min(top, 50);
+  const page: Record<string, string> = { $top: String(size), $orderby: "createdDateTime desc" };
+  if (before) page.$filter = `createdDateTime lt ${new Date(until).toISOString()}`;
+  const [me, data] = await Promise.all([myself(get), get(`/me/chats/${encodeURIComponent(chatId)}/messages`, page)]);
+  const value: any[] = data.value || [];
+  return {
+    messages: value.map((m) => toReaderMessage(m, me.id)).filter((m): m is ReaderMessage => m !== null).reverse(),
+    more: value.length >= size,
+  };
+}
+
 /** A message's time as a search hit gives it: an ISO time with a zone, nothing Date.parse would guess at. */
 const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -292,7 +310,7 @@ const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2
  * to and with it. Graph pages a chat newest first only (a later-than filter with that order is refused), so an older
  * message ends its page; `older` says the page does not reach the newest.
  */
-export async function readChatAround(chatId: string, at: string, top = 50, get: Get = graphFetch): Promise<{ messages: ReaderMessage[]; older: boolean }> {
+export async function readChatAround(chatId: string, at: string, top = 50, get: Get = graphFetch): Promise<{ messages: ReaderMessage[]; older: boolean; more: boolean }> {
   const hit = AT.test(at) ? Date.parse(at) : NaN;
   if (!Number.isFinite(hit)) throw new Error("bad --at");
   const path = `/me/chats/${encodeURIComponent(chatId)}/messages`;
@@ -301,9 +319,10 @@ export async function readChatAround(chatId: string, at: string, top = 50, get: 
   const shown = (list: any[]) => list.map((m) => toReaderMessage(m, me.id)).filter((m): m is ReaderMessage => m !== null).reverse();
   const value: any[] = newest.value || [];
   const oldest = Date.parse(value[value.length - 1]?.createdDateTime ?? "");
-  if (value.length < Number(page.$top) || !(oldest > hit)) return { messages: shown(value), older: false };
+  const full = (list: any[]) => list.length >= Number(page.$top);
+  if (!full(value) || !(oldest > hit)) return { messages: shown(value), older: false, more: full(value) };
   const data = await get(path, { ...page, $filter: `createdDateTime lt ${new Date(hit + 1).toISOString()}` });
-  return { messages: shown(data.value || []), older: true };
+  return { messages: shown(data.value || []), older: true, more: full(data.value || []) };
 }
 
 export interface ChatHit {
@@ -472,7 +491,9 @@ async function attachmentsOf(thread: any[], get: Get): Promise<Map<string, Reade
  * The conversation one mail belongs to, oldest first, his own replies included, with the attachments of its newest
  * mails. When Graph refuses the conversation filter, the one mail alone, whole.
  */
-export async function readMailThread(messageId: string, get: Get = graphFetch): Promise<{ subject: string; link: string; messages: ReaderMessage[] }> {
+export async function readMailThread(messageId: string, get: Get = graphFetch, before = ""): Promise<{ subject: string; link: string; messages: ReaderMessage[]; more: boolean }> {
+  const until = before ? (AT.test(before) ? Date.parse(before) : NaN) : 0;
+  if (!Number.isFinite(until)) throw new Error("bad --before");
   const text = { Prefer: 'outlook.body-content-type="text"' };
   const [me, mail] = await Promise.all([
     myself(get),
@@ -480,22 +501,30 @@ export async function readMailThread(messageId: string, get: Get = graphFetch): 
       $select: "id,conversationId,subject,from,receivedDateTime,sentDateTime,body,bodyPreview,hasAttachments,isDraft,webLink",
     }, text),
   ]);
-  let thread: any[] = [mail];
+  // With `before` (a mail's time): the 25 mails of the conversation just older than it, and nothing when there are none.
+  let thread: any[] = before ? [] : [mail];
+  let more = false;
   if (mail.conversationId) {
     const same = `conversationId eq '${String(mail.conversationId).replace(/'/g, "''")}'`;
     const select = "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,uniqueBody,bodyPreview,hasAttachments,isDraft";
     // Newest first, so a long conversation keeps its latest mails. Graph sorts a filtered list only when the sort
     // field leads the filter; where it still refuses, the unsorted list, and last the one mail alone.
-    const tries: Record<string, string>[] = [
-      { $filter: `receivedDateTime ge 1900-01-01T00:00:00Z and ${same}`, $orderby: "receivedDateTime desc" },
-      { $filter: same },
-    ];
+    // An older page needs the sorted list: without the sort there is no "just older", so its refusal is the error.
+    const tries: Record<string, string>[] = before
+      ? [{ $filter: `receivedDateTime lt ${new Date(until).toISOString()} and ${same}`, $orderby: "receivedDateTime desc" }]
+      : [
+        { $filter: `receivedDateTime ge 1900-01-01T00:00:00Z and ${same}`, $orderby: "receivedDateTime desc" },
+        { $filter: same },
+      ];
     for (const query of tries) {
       try {
         const data = await get("/me/messages", { ...query, $select: select, $top: String(MAIL_THREAD_TOP) }, text);
         if ((data.value || []).length) thread = data.value;
+        // Only the sorted list can be paged: a full page of it may have older mails behind it.
+        more = Boolean(query.$orderby) && (data.value || []).length >= MAIL_THREAD_TOP;
         break;
-      } catch {
+      } catch (err) {
+        if (before) throw err;
         // Try the next way.
       }
     }
@@ -504,6 +533,7 @@ export async function readMailThread(messageId: string, get: Get = graphFetch): 
     subject: String(mail.subject || "(no subject)"),
     link: typeof mail.webLink === "string" ? mail.webLink : "",
     messages: mailMessages(thread, me.mail, await attachmentsOf(thread, get)),
+    more,
   };
 }
 

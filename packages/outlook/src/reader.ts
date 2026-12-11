@@ -188,6 +188,8 @@ export interface ReaderMessage {
 // The ids a ref is made of, as hq-messages.py and the panel check them again: no dot, nothing that starts like an
 // option, one path segment once encoded.
 const MAIL_ID = /^[A-Za-z0-9][A-Za-z0-9_+/=-]{19,599}$/;
+/** A mail's time as the panel gives it back for an older page: an ISO time with a zone. */
+const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const ATTACHMENT_ID = /^[A-Za-z0-9][A-Za-z0-9_+/=-]{0,799}$/;
 const EXTENSIONS: [RegExp, ReaderAttachment["kind"]][] = [
   [/\.(jpe?g|png|gif|webp|heic|heif)$/i, "image"],
@@ -348,7 +350,9 @@ export function createReader(deps: ReaderDeps) {
    * The conversation one mail belongs to, oldest first, his own replies included, each mail's file names. When Graph
    * refuses the conversation filter, the one mail alone, whole.
    */
-  async function readMailThread(messageId: string): Promise<{ subject: string; link: string; messages: ReaderMessage[] }> {
+  async function readMailThread(messageId: string, before = ""): Promise<{ subject: string; link: string; messages: ReaderMessage[]; more: boolean }> {
+    const until = before ? (AT.test(before) ? Date.parse(before) : NaN) : 0;
+    if (!Number.isFinite(until)) throw new Error("bad --before");
     const text = { Prefer: 'outlook.body-content-type="text"' };
     const [me, mail] = await Promise.all([
       myMail(),
@@ -356,22 +360,30 @@ export function createReader(deps: ReaderDeps) {
         $select: "id,conversationId,subject,from,receivedDateTime,sentDateTime,body,bodyPreview,hasAttachments,isDraft,webLink",
       }, text),
     ]);
-    let thread: any[] = [mail];
+    // With `before` (a mail's time): the 25 mails of the conversation just older than it, and nothing when there are none.
+    let thread: any[] = before ? [] : [mail];
+    let more = false;
     if (mail.conversationId) {
       const same = `conversationId eq '${String(mail.conversationId).replace(/'/g, "''")}'`;
       const select = "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,uniqueBody,bodyPreview,hasAttachments,isDraft";
       // Newest first, so a long conversation keeps its latest mails. Graph sorts a filtered list only when the sort
       // field leads the filter; where it still refuses, the unsorted list, and last the one mail alone.
-      const tries: Record<string, string>[] = [
-        { $filter: `receivedDateTime ge 1900-01-01T00:00:00Z and ${same}`, $orderby: "receivedDateTime desc" },
-        { $filter: same },
-      ];
+      // An older page needs the sorted list: without the sort there is no "just older", so its refusal is the error.
+      const tries: Record<string, string>[] = before
+        ? [{ $filter: `receivedDateTime lt ${new Date(until).toISOString()} and ${same}`, $orderby: "receivedDateTime desc" }]
+        : [
+          { $filter: `receivedDateTime ge 1900-01-01T00:00:00Z and ${same}`, $orderby: "receivedDateTime desc" },
+          { $filter: same },
+        ];
       for (const query of tries) {
         try {
           const data = await graphGet("/me/messages", { ...query, $select: select, $top: String(MAIL_THREAD_TOP) }, text);
           if ((data.value || []).length) thread = data.value;
+          // Only the sorted list can be paged: a full page of it may have older mails behind it.
+          more = Boolean(query.$orderby) && (data.value || []).length >= MAIL_THREAD_TOP;
           break;
-        } catch {
+        } catch (err) {
+          if (before) throw err;
           // Try the next way.
         }
       }
@@ -380,6 +392,7 @@ export function createReader(deps: ReaderDeps) {
       subject: String(mail.subject || "(no subject)"),
       link: typeof mail.webLink === "string" ? mail.webLink : "",
       messages: mailMessages(thread, me, await filesOf(thread)),
+      more,
     };
   }
 

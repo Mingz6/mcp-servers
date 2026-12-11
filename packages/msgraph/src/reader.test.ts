@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  attachmentPath, cut, getOnly, hostedContentPath, htmlToText, imageType, mailAttachments, mailMessages, mapLimit, MEDIA_MAX, readChatAround, readMailThread,
+  attachmentPath, cut, getOnly, hostedContentPath, htmlToText, imageType, mailAttachments, mailMessages, mapLimit, MEDIA_MAX, readChatAround, readChatPage, readMailThread,
   readMedia, sameConversation, searchChats, searchMail, searchPhrase, toMailMessage, toReaderChat, toReaderMails, toReaderMessage, withRetry,
 } from "./reader.js";
 
@@ -486,4 +486,61 @@ test("a throttled read waits as long as Graph's Retry-After asks, and skips a re
   await assert.rejects(withRetry(tooLong.run, 1), /429/);
   assert.equal(tooLong.calls(), 1);
   assert.ok(Date.now() - before < 1000, "a wait past the read's limit is not started");
+});
+
+test("a chat's page: the newest, or the one just older than a time; more only while a page comes back full", async () => {
+  const page = (n: number) => Array.from({ length: n }, (_, i) => msg(`${100 - i}`, new Date(Date.UTC(2026, 11, 4, 12, 0, 0) - i * 60_000).toISOString(), `m${100 - i}`));
+  const { get, calls } = fakeGet((path, params) => path === "/me" ? { id: ME } : { value: params.$filter ? page(7) : page(40) });
+  const newest = await readChatPage("19:c1@thread.v2", 40, "", get);
+  assert.deepEqual([newest.more, newest.messages.length, newest.messages[0].id, newest.messages.at(-1)!.id], [true, 40, "61", "100"]);
+  assert.equal(calls.at(-1)!.params.$filter, undefined);
+  const older = await readChatPage("19:c1@thread.v2", 40, "2026-12-04T11:21:00.000Z", get);
+  const asked = calls.filter((c) => c.path.endsWith("/messages")).at(-1)!;
+  assert.equal(asked.params.$filter, "createdDateTime lt 2026-12-04T11:21:00.000Z", "strictly older than the oldest message shown");
+  assert.equal(asked.params.$orderby, "createdDateTime desc");
+  assert.deepEqual([older.more, older.messages.length], [false, 7], "a short page is the start of the chat");
+  const none = fakeGet(() => ({ value: [] }));
+  await assert.rejects(readChatPage("19:c1@thread.v2", 40, "last week", none.get), /bad --before/);
+  assert.equal(none.calls.length, 0, "a bad time costs no read");
+});
+
+test("a chat opened at a message says whether older messages may be left", async () => {
+  const page = (n: number) => Array.from({ length: n }, (_, i) => msg(`${n - i}`, new Date(Date.UTC(2026, 11, 4, 12, 0, 0) - i * 60_000).toISOString(), "x"));
+  const full = fakeGet((path) => path === "/me" ? { id: ME } : { value: page(50) });
+  assert.equal((await readChatAround("19:c1@thread.v2", "2026-12-04T11:59:00Z", 50, full.get)).more, true);
+  const short = fakeGet((path) => path === "/me" ? { id: ME } : { value: page(10) });
+  assert.equal((await readChatAround("19:c1@thread.v2", "2026-12-04T11:59:00Z", 50, short.get)).more, false);
+});
+
+test("mail-thread: more while the sorted page is full; --before reads the 25 just older and nothing when there are none", async () => {
+  const mail = (i: number) => ({
+    id: `AAMkAGI2TG93AAA-_abcdefghijk${String(i).padStart(4, "0")}=`, receivedDateTime: new Date(Date.UTC(2026, 11, 4, 12, 0, 0) - i * 3_600_000).toISOString(),
+    from: { emailAddress: { name: "Avery", address: "avery@example.test" } }, uniqueBody: { contentType: "text", content: `mail ${i}` },
+  });
+  const first = mail(0).id;
+  const answers = (list: unknown[], refuseSort = false) => fakeGet((path, params) => {
+    if (path === "/me") return { id: ME, mail: "me@example.test" };
+    if (path === "/me/messages") {
+      if (refuseSort && params.$orderby) throw new Error("Graph API 400: InefficientFilter");
+      return { value: list };
+    }
+    return { ...mail(0), conversationId: "c'1", subject: "s", webLink: "" };
+  });
+  const full = answers(Array.from({ length: 25 }, (_, i) => mail(i)));
+  const newest = await readMailThread(first, full.get);
+  assert.deepEqual([newest.more, newest.messages.length], [true, 25]);
+  const older = await readMailThread(first, full.get, "2026-12-03T11:00:00Z");
+  const asked = full.calls.filter((c) => c.path === "/me/messages").at(-1)!;
+  assert.equal(asked.params.$filter, "receivedDateTime lt 2026-12-03T11:00:00.000Z and conversationId eq 'c''1'");
+  assert.equal(asked.params.$orderby, "receivedDateTime desc");
+  assert.equal(older.more, true);
+  const last = answers([mail(30), mail(31)]);
+  assert.deepEqual([(await readMailThread(first, last.get, "2026-12-03T11:00:00Z")).messages.length, (await readMailThread(first, last.get)).more], [2, false]);
+  const empty = answers([]);
+  assert.deepEqual((await readMailThread(first, empty.get, "2026-12-03T11:00:00Z")).messages, [], "the opened mail is not shown again as an older one");
+  // The unsorted fallback cannot be paged: the newest read says no more, an older page is the error.
+  const unsorted = answers(Array.from({ length: 25 }, (_, i) => mail(i)), true);
+  assert.equal((await readMailThread(first, unsorted.get)).more, false);
+  await assert.rejects(readMailThread(first, unsorted.get, "2026-12-03T11:00:00Z"), /InefficientFilter/);
+  await assert.rejects(readMailThread(first, unsorted.get, "soon"), /bad --before/);
 });

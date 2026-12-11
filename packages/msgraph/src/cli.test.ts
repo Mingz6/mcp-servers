@@ -28,7 +28,7 @@ export function createMsGraphAuth() {
         await fetch("https://graph.microsoft.com/v1.0/me/sendMail", { method: "POST", body: "{}" });
         log({ probe: "sent" });
       } catch (err) {
-        log({ probe: /^read-only/.test(String(err && err.message)) ? "refused" : "failed: " + String(err && err.message) });
+        log({ probe: /^(read-only|mark-read)/.test(String(err && err.message)) ? "refused" : "failed: " + String(err && err.message) });
       }
       return "local-stand-in";
     },
@@ -51,15 +51,28 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0
 globalThis.fetch = async (input, init = {}) => {
   const request = input instanceof Request ? input : null;
   const url = new URL(request ? request.url : String(input));
-  log({ method: String(init.method ?? (request ? request.method : "GET")).toUpperCase(), url: url.href, body: (init.body ?? null) !== null || Boolean(request && request.body) });
+  const method = String(init.method ?? (request ? request.method : "GET")).toUpperCase();
+  log({ method, url: url.href, body: (init.body ?? null) !== null || Boolean(request && request.body), sent: typeof init.body === "string" ? init.body : undefined });
   if (url.pathname.endsWith("/$value")) return new Response(PNG, { headers: { "content-type": "image/png" } });
+  // mark-read: who he is, his tenant, the two writes, and a conversation with two unread mails, a read one and a draft.
+  if (method === "POST" && url.pathname.endsWith("/markChatReadForUser")) return new Response(null, { status: 204 });
+  if (method === "PATCH") return Response.json({});
+  if (url.pathname === "/v1.0/me") return Response.json({ id: "11111111-2222-4333-8444-555555555555", mail: "me@example.test", displayName: "Me Test" });
+  if (url.pathname === "/v1.0/organization") return Response.json({ value: [{ id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" }] });
+  if (url.pathname === "/v1.0/me/messages" && url.searchParams.get("$select") === "id,isRead,isDraft") {
+    return Response.json({ value: [
+      { id: "AAMkAGI2TG93AAA-_abcdefghijklmnop=", isRead: false }, { id: "AAMkAGI2TG93BBB-_abcdefghijklmnop=", isRead: false },
+      { id: "AAMkAGI2TG93CCC-_abcdefghijklmnop=", isRead: true }, { id: "AAMkAGI2TG93DDD-_abcdefghijklmnop=", isRead: false, isDraft: true },
+    ] });
+  }
+  if (url.searchParams.get("$select") === "id,conversationId,isRead,isDraft") return Response.json({ id: "AAMkAGI2TG93AAA-_abcdefghijklmnop=", conversationId: "conv-1", isRead: false });
   // A mail whose id says Other is of another conversation.
   const conversationId = url.pathname.includes("Other") ? "conv-2" : "conv-1";
   return Response.json({ value: [], id: "AAMkMail1=", mail: "me@example.test", displayName: "Me Test", subject: "Sample Co", conversationId });
 };
 `;
 
-interface Entry { probe?: string; method?: string; url?: string; body?: boolean }
+interface Entry { probe?: string; method?: string; url?: string; body?: boolean; sent?: string }
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "msgraph-cli-"));
@@ -91,7 +104,9 @@ test("every read command, media included, runs behind getOnly: a POST tried from
     ["threads"],
     ["chat", "--chat", "19:abc@thread.v2"],
     ["chat", "--chat", "19:abc@thread.v2", "--at", "2026-12-04T11:00:00Z"],
+    ["chat", "--chat", "19:abc@thread.v2", "--before", "2026-12-04T11:00:00Z"],
     ["mail-thread", "--message-id", MAIL],
+    ["mail-thread", "--message-id", MAIL, "--before", "2026-12-04T11:00:00Z"],
     ["search-chats", "--q", "Sample Co"],
     ["search-mail", "--q", "Sample Co"],
     ["media", "--chat", "19:abc@thread.v2", "--message", "1796400000000", "--content", "aWQ9eF8w", "--out", join(dir, "teams.png")],
@@ -127,4 +142,37 @@ test("media of a mail: the picture's mail must be --ref's conversation; another 
   const itself = run("media", "--message", MAIL, "--attachment", "AAMkATT1=", "--ref", MAIL, "--out", join(dir, "itself.png"));
   assert.equal(itself.status, 0, itself.stdout + itself.stderr);
   assert.deepEqual(itself.requests.map((q) => new URL(q.url!).pathname), [`/v1.0/me/messages/${encodeURIComponent(MAIL)}/attachments/AAMkATT1%3D/$value`], "the thread's own mail costs no lookup");
+});
+
+test("mark-read runs behind markOnly: a send tried from inside it is refused, and the only writes are the mark of that chat or of that conversation's unread mails", { skip: !hooks && "module.registerHooks needs Node 22.15 or later" }, () => {
+  const { run } = setup();
+  const chat = run("mark-read", "--chat", "19:abc@thread.v2");
+  assert.equal(chat.status, 0, chat.stdout + chat.stderr);
+  assert.deepEqual(JSON.parse(chat.stdout), { ok: true, marked: 1 });
+  assert.deepEqual([...new Set(chat.probes)], ["refused"], "the POST to sendMail from inside the command was refused before it was sent");
+  const writes = chat.requests.filter((q) => q.method !== "GET");
+  assert.deepEqual(writes.map((q) => [q.method, new URL(q.url!).pathname, q.sent]), [
+    ["POST", "/v1.0/chats/19%3Aabc%40thread.v2/markChatReadForUser", JSON.stringify({ user: { id: "11111111-2222-4333-8444-555555555555", tenantId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" } })],
+  ]);
+  for (const q of chat.requests) assert.match(q.url!, /^https:\/\/graph\.microsoft\.com\/v1\.0\//);
+
+  const mail = run("mark-read", "--message-id", MAIL);
+  assert.equal(mail.status, 0, mail.stdout + mail.stderr);
+  assert.deepEqual(JSON.parse(mail.stdout), { ok: true, marked: 2 }, "the two unread mails; the read one and the draft are left");
+  assert.deepEqual([...new Set(mail.probes)], ["refused"]);
+  assert.deepEqual(mail.requests.filter((q) => q.method !== "GET").map((q) => [q.method, new URL(q.url!).pathname, q.sent]), [
+    ["PATCH", `/v1.0/me/messages/${encodeURIComponent(MAIL)}`, '{"isRead":true}'],
+    ["PATCH", `/v1.0/me/messages/${encodeURIComponent(SAME)}`, '{"isRead":true}'],
+  ]);
+});
+
+test("mark-read: an id that is not one, both ids or none is refused before any sign-in or request", { skip: !hooks && "module.registerHooks needs Node 22.15 or later" }, () => {
+  const { run } = setup();
+  for (const args of [["mark-read"], ["mark-read", "--chat", "19:abc@thread.v2", "--message-id", MAIL], ["mark-read", "--chat", "19:abc/../../me/sendMail"],
+    ["mark-read", "--chat", "48:notes"], ["mark-read", "--message-id", "short"], ["chat", "--chat", "19:abc@thread.v2", "--at", "2026-12-04T11:00:00Z", "--before", "2026-12-04T11:00:00Z"]]) {
+    const r = run(...args);
+    assert.equal(r.status, 1, args.join(" "));
+    assert.equal(JSON.parse(r.stdout).ok, false, args.join(" "));
+    assert.deepEqual([r.probes, r.requests], [[], []], `${args.join(" ")}: nothing asked`);
+  }
 });

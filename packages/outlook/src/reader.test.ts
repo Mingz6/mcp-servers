@@ -361,3 +361,27 @@ test("every request of every read goes through readOnlyFetch: what reaches the n
     assert.equal(s.frozen, true, `${s.path} came through readOnlyFetch`);
   }
 });
+
+test("mail-thread: more while the sorted page is full; --before reads the 25 just older, nothing when there are none, and needs the sorted list", async () => {
+  const page = (n: number, from = 0) => Array.from({ length: n }, (_, i) => mail(`m${from + i}`, "c1", new Date(Date.UTC(2026, 11, 4, 12, 0, 0) - (from + i) * 3_600_000).toISOString(), { uniqueBody: { contentType: "text", content: `mail ${from + i}` } }));
+  const graph = (list: unknown[], refuseSort = false) => fakeGraph((u) => {
+    if (u.pathname === "/v1.0/me") return { body: { mail: "me@example.test" } };
+    if (u.pathname === "/v1.0/me/messages") return refuseSort && u.searchParams.get("$orderby") ? { status: 400, body: { error: { code: "InefficientFilter" } } } : { body: { value: list } };
+    return { body: { ...page(1)[0], subject: "s" } };
+  });
+  const full = graph(page(25));
+  const reader = createReader({ fetch: full.fetch, token: async () => "tok", retryMs: 1 });
+  assert.deepEqual([(await reader.readMailThread("m0")).more, (await reader.readMailThread("m0", "2026-12-03T11:00:00Z")).more], [true, true]);
+  const asked = full.calls.filter((c) => c.url.pathname === "/v1.0/me/messages").at(-1)!;
+  assert.equal(asked.url.searchParams.get("$filter"), "receivedDateTime lt 2026-12-03T11:00:00.000Z and conversationId eq 'c1'");
+  assert.equal(asked.url.searchParams.get("$orderby"), "receivedDateTime desc");
+  const last = createReader({ fetch: graph(page(2, 30)).fetch, token: async () => "tok", retryMs: 1 });
+  const older = await last.readMailThread("m0", "2026-12-03T11:00:00Z");
+  assert.deepEqual([older.more, older.messages.map((m) => m.id)], [false, ["m31", "m30"]]);
+  const none = createReader({ fetch: graph([]).fetch, token: async () => "tok", retryMs: 1 });
+  assert.deepEqual((await none.readMailThread("m0", "2026-12-03T11:00:00Z")).messages, [], "the opened mail is not shown again as an older one");
+  const unsorted = createReader({ fetch: graph(page(25), true).fetch, token: async () => "tok", retryMs: 1 });
+  assert.equal((await unsorted.readMailThread("m0")).more, false, "the unsorted fallback cannot be paged");
+  await assert.rejects(unsorted.readMailThread("m0", "2026-12-03T11:00:00Z"), /Graph API 400/);
+  await assert.rejects(unsorted.readMailThread("m0", "soon"), /bad --before/);
+});

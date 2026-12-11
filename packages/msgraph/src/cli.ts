@@ -11,9 +11,13 @@
 // They mark nothing read, take no stdin, and every fetch they make goes through reader.ts's getOnly:
 //
 //   cli.js threads [--chats N] [--mails N]     the chat list and the inbox, one row per conversation
-//   cli.js chat --chat ID [--top N] [--at T]   the newest messages of one chat, oldest first; with --at (a message's
-//                                              time) the page that holds that message
-//   cli.js mail-thread --message-id ID         the conversation one mail belongs to
+//   cli.js chat --chat ID [--top N] [--at T | --before T]
+//                                              the newest messages of one chat, oldest first; with --at (a message's
+//                                              time) the page that holds that message; with --before the page just
+//                                              older than that time. `more`: older messages may be left
+//   cli.js mail-thread --message-id ID [--before T]
+//                                              the conversation one mail belongs to (its newest 25 mails); with
+//                                              --before the 25 just older than that time
 //   cli.js search-chats --q Q [--chats N] [--per N] [--max N]
 //                                              Q in the newest N messages of the newest N chats, newest first
 //   cli.js search-mail --q Q [--top N]         Outlook's own search for Q, previews only
@@ -23,6 +27,12 @@
 //                                              from; else "not in this conversation", refused)
 //                                              written to FILE (a new file, only he can read it) when its first bytes
 //                                              say PNG, JPEG, GIF or WebP and it is at most 15 MB; prints {mime, bytes}
+//
+// The panel's one write (src/mark-read.ts): a conversation he read there is marked read in its own app. Its fetch
+// goes through markOnly: a GET, the POST that marks one chat read, the PATCH that sets isRead on one mail, no other.
+//
+//   cli.js mark-read --chat ID                 the chat, for him (what opening it in Teams does)
+//   cli.js mark-read --message-id ID           the unread mails of that mail's conversation; prints {marked}
 
 import { writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -76,6 +86,19 @@ async function main(): Promise<void> {
     return Number.isInteger(n) && n > 0 ? Math.min(n, max) : out({ ok: false, error: `bad --${key}` }, 1);
   };
 
+  if (cmd === "mark-read") {
+    setTimeout(() => out({ ok: false, error: `no answer from Graph in ${READ_LIMIT_MS / 1000} s` }, 1), READ_LIMIT_MS).unref();
+    const marker = await import("./mark-read.js");
+    // Each id is checked before the sign-in is looked at, and the command reaches Graph only through markOnly.
+    const chat = one("chat");
+    const mail = one("message-id");
+    if ((chat === undefined) === (mail === undefined)) out({ ok: false, error: "mark-read takes --chat or --message-id, one of them" }, 1);
+    if (chat !== undefined && !marker.CHAT_ID.test(chat)) out({ ok: false, error: "bad --chat" }, 1);
+    if (mail !== undefined && !marker.MAIL_ID.test(mail)) out({ ok: false, error: "bad --message-id" }, 1);
+    globalThis.fetch = marker.markOnly(globalThis.fetch);
+    out({ ok: true, marked: chat !== undefined ? await marker.markChatRead(chat) : await marker.markMailRead(mail!) }, 0);
+  }
+
   if (READS.has(cmd)) {
     // A read is asked for again in a minute or two, so one that hangs is given up here. Without this a caller that
     // was itself killed left this process waiting on Graph for hours, one more for each later read.
@@ -85,6 +108,8 @@ async function main(): Promise<void> {
     globalThis.fetch = reader.getOnly(globalThis.fetch);
     const query = () => (QUERY.test(need("q")) ? need("q") : out({ ok: false, error: "bad --q" }, 1));
     const at = one("at");
+    const before = one("before");
+    if (at !== undefined && before !== undefined) out({ ok: false, error: "--at or --before, not both" }, 1);
     if (cmd === "media") {
       // Every id is checked before the sign-in is looked at, so a bad one never costs a token.
       const id = (key: string, shape: RegExp) => (shape.test(need(key)) ? need(key) : out({ ok: false, error: `bad --${key}` }, 1));
@@ -110,10 +135,10 @@ async function main(): Promise<void> {
     const read =
       cmd === "threads" ? await reader.listThreads(count("chats", 30, 50), count("mails", 40, 100))
       : cmd === "chat" && at ? await reader.readChatAround(need("chat"), at, count("top", 50, 50))
-      : cmd === "chat" ? { messages: await reader.readChat(need("chat"), count("top", 40, 50)) }
+      : cmd === "chat" ? await reader.readChatPage(need("chat"), count("top", 40, 50), before ?? "")
       : cmd === "search-chats" ? await reader.searchChats(query(), { chats: count("chats", 40, 50), per: count("per", 50, 50), max: count("max", 20, 50) })
       : cmd === "search-mail" ? await reader.searchMail(query(), count("top", 25, 50))
-      : await reader.readMailThread(need("message-id"));
+      : await reader.readMailThread(need("message-id"), undefined, before ?? "");
     // A conversation can be over 64 KB, more than a pipe takes at once: exit only after the whole line is written
     // (out() exits at once, which cut a long mail thread off mid-string).
     process.stdout.write(JSON.stringify({ ok: true, ...read }) + "\n", () => process.exit(0));
@@ -158,7 +183,7 @@ async function main(): Promise<void> {
       out({ ok: true, ...(await outlook.getMessageRef(need("message-id"))) }, 0);
     }
     default:
-      out({ ok: false, error: `unknown command '${cmd}' (teams | mail | reply | mail-info | threads | chat | mail-thread | search-chats | search-mail | media)` }, 1);
+      out({ ok: false, error: `unknown command '${cmd}' (teams | mail | reply | mail-info | threads | chat | mail-thread | search-chats | search-mail | media | mark-read)` }, 1);
   }
 }
 
