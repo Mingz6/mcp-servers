@@ -36,6 +36,26 @@ test("since takes a date as local midnight or an ISO date-time, and refuses anyt
   assert.throws(() => parseSince("yesterday"), /since must be an ISO date/);
 });
 
+test("since refuses what Date would read as another year or another day", () => {
+  // Date reads "Dec 1" as 2001, so every message passes, and "week 49" as 2049, so none does; 30 February becomes 2 March.
+  const loose = [
+    "Dec 1", "1 Dec", "12/1", "12/01/2026", "December 1, 2026", "week 49", "chat 3", "7.5", "1", "",
+    "2026", "2026-12", "20261201", "2026-12-01Z", "2026-02-30", "2026-11-31", "2025-02-29",
+    "2026-00-10", "2026-12-00", "2026-13-01", "2026-12-01T25:00",
+  ];
+  for (const value of loose) assert.throws(() => parseSince(value), /since must be an ISO date/, `"${value}" is refused`);
+});
+
+test("since takes the ISO forms a person or Graph writes: no seconds, a space for the T, fractions, any zone", () => {
+  const local = (d: Date) => [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes()];
+  assert.deepEqual(local(parseSince("2026-12-01T09:30")), [2026, 12, 1, 9, 30]);
+  assert.deepEqual(local(parseSince(" 2026-12-01 09:30 ")), [2026, 12, 1, 9, 30]);
+  assert.deepEqual(local(parseSince("2024-02-29")), [2024, 2, 29, 0, 0]);
+  assert.equal(parseSince("2026-12-01T09:00:00.1234567Z").toISOString(), "2026-12-01T09:00:00.123Z");
+  assert.equal(parseSince("2026-12-01t09:00:00z").toISOString(), "2026-12-01T09:00:00.000Z");
+  assert.equal(parseSince("2026-12-01T09:00+0530").toISOString(), "2026-12-01T03:30:00.000Z");
+});
+
 test("a cut never splits a character: surrogate pairs and joined emoji stay whole", () => {
   assert.equal(cutAtCharBoundary("ab😀cd", 3), "ab");
   assert.equal(cutAtCharBoundary("ab😀cd", 4), "ab😀");
