@@ -17,6 +17,13 @@ function toolError(err: unknown) {
   };
 }
 
+// Text from a mail's headers (subject, sender, recipients) and its preview is shown on one line. The sender picks it,
+// and a line break in it could otherwise add a line of its own, such as a fake "ID:" under another mail or a second
+// "--- Body ---". U+0085, U+2028 and U+2029 end a line for many readers too. imap-mail uses the same rule.
+function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
+}
+
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleString();
 }
@@ -60,9 +67,9 @@ server.tool(
         const attach = m.hasAttachments ? " 📎" : "";
         const importance = m.importance === "high" ? " ❗" : "";
         return [
-          `${read}${i + 1}. ${m.subject}${importance}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${read}${i + 1}. ${oneLine(m.subject)}${importance}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -111,9 +118,9 @@ server.tool(
       const lines = messages.map((m, i) => {
         const attach = m.hasAttachments ? " 📎" : "";
         return [
-          `${i + 1}. ${m.subject}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${i + 1}. ${oneLine(m.subject)}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -145,10 +152,10 @@ server.tool(
       const msg = await readMessage(messageId);
 
       const parts = [
-        `Subject: ${msg.subject}`,
-        `From: ${msg.from}`,
-        `To: ${msg.to.join(", ")}`,
-        msg.cc.length > 0 ? `CC: ${msg.cc.join(", ")}` : null,
+        `Subject: ${oneLine(msg.subject)}`,
+        `From: ${oneLine(msg.from)}`,
+        `To: ${oneLine(msg.to.join(", "))}`,
+        msg.cc.length > 0 ? `CC: ${oneLine(msg.cc.join(", "))}` : null,
         `Date: ${formatDate(msg.receivedAt)}`,
         `Importance: ${msg.importance}`,
         msg.hasAttachments ? "Attachments: Yes" : null,
@@ -233,9 +240,9 @@ server.tool(
         const attach = m.hasAttachments ? " 📎" : "";
         const importance = m.importance === "high" ? " ❗" : "";
         return [
-          `${read}${i + 1}. ${m.subject}${importance}${attach}`,
-          `   From: ${m.from} — ${formatDate(m.receivedAt)}`,
-          `   ${m.preview.slice(0, 120)}`,
+          `${read}${i + 1}. ${oneLine(m.subject)}${importance}${attach}`,
+          `   From: ${oneLine(m.from)} — ${formatDate(m.receivedAt)}`,
+          `   ${oneLine(m.preview.slice(0, 120))}`,
           `   ID: ${m.id}`,
         ].join("\n");
       });
@@ -433,8 +440,8 @@ server.tool(
       const refused = results.filter((r) => !r.ok);
       const lines = [
         `Moved ${moved.length} of ${results.length} draft${results.length === 1 ? "" : "s"} to Deleted Items.`,
-        ...moved.map((r) => `- ${r.subject}\n  ID: ${r.id}`),
-        ...(refused.length ? ["Not deleted:", ...refused.map((r) => `- ${r.subject || "(unknown)"}: ${r.error}\n  ID: ${r.id}`)] : []),
+        ...moved.map((r) => `- ${oneLine(r.subject)}\n  ID: ${r.id}`),
+        ...(refused.length ? ["Not deleted:", ...refused.map((r) => `- ${oneLine(r.subject || "(unknown)")}: ${r.error}\n  ID: ${r.id}`)] : []),
       ];
       return {
         content: [{ type: "text" as const, text: lines.join("\n") }],
